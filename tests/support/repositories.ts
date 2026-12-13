@@ -11,7 +11,7 @@ export function testClient() {
 
 export async function truncateAll() {
   const client = testClient();
-  for (const table of ["application_events", "applications", "initiation_progress", "checkins", "members"]) {
+  for (const table of ["application_safe_transactions", "application_events", "applications", "initiation_progress", "checkins", "members"]) {
     const { error } = await client.from(table).delete().neq("id", "00000000-0000-0000-0000-000000000000");
     if (error) throw error;
   }

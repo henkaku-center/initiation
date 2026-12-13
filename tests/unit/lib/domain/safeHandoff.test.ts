@@ -2,7 +2,8 @@
 // ABOUTME: 値の正本はRunbookの運用入力なので、コード側の値がRunbookと食い違えば落とす。
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { handoffStage, SAFE_OPERATIONS, safeHomeUrl } from "@/lib/domain/safeHandoff";
+import { handoffStage, SAFE_OPERATIONS, safeHomeUrl, safeTxUrl } from "@/lib/domain/safeHandoff";
+import { parseSafeTxUrl } from "@/lib/domain/safeTransaction";
 import type { Application } from "@/lib/domain/types";
 
 const runbook = readFileSync("docs/runbook-manual-operations.md", "utf8");
@@ -51,6 +52,18 @@ describe("safeHomeUrl", () => {
     expect(safeHomeUrl(SAFE_OPERATIONS.allowlistSafe)).toBe(
       "https://app.safe.global/home?safe=matic:0x3F1D35bF5f182D7b4ef95a3f298f059BC33d2020",
     );
+  });
+});
+
+describe("safeTxUrl", () => {
+  const hash = `0x${"a1".repeat(32)}`;
+
+  it("opens the transaction's detail page, in the form parseSafeTxUrl reads back", () => {
+    const url = safeTxUrl(SAFE_OPERATIONS.distributionSafe.toLowerCase(), hash);
+    expect(url).toBe(
+      `https://app.safe.global/transactions/tx?safe=matic:${SAFE_OPERATIONS.distributionSafe}&id=multisig_${SAFE_OPERATIONS.distributionSafe}_${hash}`,
+    );
+    expect(parseSafeTxUrl(url, "distribution")).toEqual({ ok: true, safeTxHash: hash });
   });
 });
 

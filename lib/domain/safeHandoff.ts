@@ -1,5 +1,6 @@
 // ABOUTME: 承認済み申請をSafeへ受け渡すときの値と、申請が今どの工程にあるかを定義する(Issue #137)。
 // ABOUTME: 値の正本は docs/runbook-manual-operations.md の「運用入力」。変更は決定記録を追加してから行う。
+import { getAddress } from "viem";
 import type { Application } from "./types";
 
 /**
@@ -21,6 +22,15 @@ export const SAFE_OPERATIONS = {
 /** 指定したSafeをPolygonで開くSafe WalletのURL。 */
 export function safeHomeUrl(safeAddress: string): string {
   return `https://app.safe.global/home?safe=${SAFE_OPERATIONS.safeChainPrefix}:${safeAddress}`;
+}
+
+/**
+ * Safeの取引の詳細を開くSafe WalletのURL。提案済みの取引へ直接戻るために使う。
+ * lib/domain/safeTransaction.ts の parseSafeTxUrl が読む形と同じ。
+ */
+export function safeTxUrl(safeAddress: string, safeTxHash: string): string {
+  const safe = getAddress(safeAddress);
+  return `https://app.safe.global/transactions/tx?safe=${SAFE_OPERATIONS.safeChainPrefix}:${safe}&id=multisig_${safe}_${safeTxHash}`;
 }
 
 export type HandoffStage = "allowlist" | "distribution" | "done";

@@ -49,6 +49,43 @@ export type ApplicationEvent = {
   createdAt: string;
 };
 
+/**
+ * 工程に紐付けた取引の、最後に取得できた状態。決め方は lib/domain/safeObservation.ts。
+ * 「取得できない」は取引の状態ではなく取得の失敗なので、ここには含めない。
+ */
+export type SafeTxStatus =
+  | "awaiting_confirmations"
+  | "awaiting_execution"
+  /** サービスは実行済みと返したが、Polygon上でまだ確かめられていない。再取得すれば進む。 */
+  | "awaiting_finality"
+  /** 完了を反映できる条件をすべて満たした。 */
+  | "verified"
+  /** 実行済みだが、申請のその工程の結果としては確かめられなかった。 */
+  | "unverified"
+  | "failed"
+  | "replacement_unconfirmed"
+  | "replaced"
+  | "unknown";
+
+/**
+ * 申請の工程に紐付けたSafeの取引。紐付けただけでは申請の状態を変えない(Issue #137)。
+ * `safeTxHash` はSafeの提案IDで実行前からあり、`txHash` は実行後に決まるオンチェーンのtx hash。
+ */
+export type SafeTransactionLink = {
+  id: string;
+  applicationId: string;
+  step: "allowlist" | "distribution";
+  safeAddress: Address;
+  safeTxHash: string;
+  safeNonce: number;
+  txHash: string | null;
+  /** 最後に取得できた状態。取得に失敗したときは書き換えない。 */
+  observedStatus: SafeTxStatus;
+  observedAt: string;
+  linkedBy: Address;
+  createdAt: string;
+};
+
 export type ApplicationWithMember = Application & {
   walletAddress: Address;
   displayName: string | null;

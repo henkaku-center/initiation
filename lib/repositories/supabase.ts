@@ -10,11 +10,13 @@ import type {
   Checkin,
   Member,
   ProgressEntry,
+  SafeTransactionLink,
   StatusField,
 } from "@/lib/domain/types";
 import {
   ConcurrentTransitionError,
   DuplicateApplicationError,
+  DuplicateSafeTransactionError,
   type ApplicationRepository,
   type CheckinRepository,
   type HealthRepository,
@@ -22,6 +24,7 @@ import {
   type ProgressRepository,
   type RateLimitRepository,
   type Repositories,
+  type SafeTransactionRepository,
 } from "./index";
 
 type Row = Record<string, unknown>;
@@ -240,6 +243,66 @@ const applications: ApplicationRepository = {
   },
 };
 
+function toSafeTransactionLink(row: Row): SafeTransactionLink {
+  return {
+    id: row.id as string,
+    applicationId: row.application_id as string,
+    step: row.step as SafeTransactionLink["step"],
+    safeAddress: row.safe_address as Address,
+    safeTxHash: row.safe_tx_hash as string,
+    safeNonce: Number(row.safe_nonce),
+    txHash: (row.tx_hash as string) ?? null,
+    observedStatus: row.observed_status as SafeTransactionLink["observedStatus"],
+    observedAt: row.observed_at as string,
+    linkedBy: row.linked_by as Address,
+    createdAt: row.created_at as string,
+  };
+}
+
+const safeTransactions: SafeTransactionRepository = {
+  async link({ applicationId, step, safeAddress, safeTxHash, safeNonce, txHash, observedStatus, linkedBy }) {
+    const { data, error } = await client()
+      .from("application_safe_transactions")
+      .insert({
+        application_id: applicationId,
+        step,
+        safe_address: safeAddress.toLowerCase(),
+        safe_tx_hash: safeTxHash.toLowerCase(),
+        safe_nonce: safeNonce,
+        tx_hash: txHash?.toLowerCase() ?? null,
+        observed_status: observedStatus,
+        linked_by: normalizeAddress(linkedBy),
+      })
+      .select()
+      .single();
+    if (error) {
+      // 一意制約は safe_tx_hash だけ。同じ提案を別の申請・別の工程へ紐付けようとした場合に当たる。
+      if (error.code === "23505") throw new DuplicateSafeTransactionError();
+      throw error;
+    }
+    return toSafeTransactionLink(data as Row);
+  },
+
+  async listByApplications(applicationIds) {
+    if (applicationIds.length === 0) return [];
+    const { data, error } = await client()
+      .from("application_safe_transactions")
+      .select("*")
+      .in("application_id", applicationIds)
+      .order("created_at", { ascending: false });
+    if (error) throw error;
+    return (data ?? []).map((row) => toSafeTransactionLink(row as Row));
+  },
+
+  async recordObservation({ id, observedStatus, txHash }) {
+    const { error } = await client()
+      .from("application_safe_transactions")
+      .update({ observed_status: observedStatus, tx_hash: txHash?.toLowerCase() ?? null, observed_at: new Date().toISOString() })
+      .eq("id", id);
+    if (error) throw error;
+  },
+};
+
 function toCheckin(row: Row): Checkin {
   return {
     id: row.id as string,
@@ -320,6 +383,7 @@ export const supabaseRepositories: Repositories = {
   members,
   progress,
   applications,
+  safeTransactions,
   checkins,
   rateLimits,
   health,

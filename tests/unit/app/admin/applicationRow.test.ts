@@ -4,10 +4,11 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { AdminApplicationRow } from "@/components/AdminApplicationRow";
-import type { Address, ApplicationWithMember } from "@/lib/domain/types";
+import type { Address, ApplicationWithMember, SafeTransactionLink } from "@/lib/domain/types";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/app/admin/actions", () => ({ transitionApplication: vi.fn() }));
+vi.mock("@/app/admin/safeActions", () => ({ linkSafeTransaction: vi.fn(), refreshSafeTransaction: vi.fn() }));
 
 function application(overrides: Partial<ApplicationWithMember> = {}): ApplicationWithMember {
   return {
@@ -26,8 +27,11 @@ function application(overrides: Partial<ApplicationWithMember> = {}): Applicatio
     ...overrides,
   };
 }
-const render = (app: ApplicationWithMember) =>
-  renderToStaticMarkup(createElement("table", null, createElement("tbody", null, createElement(AdminApplicationRow, { application: app }))));
+type SafeLinks = Partial<Record<SafeTransactionLink["step"], SafeTransactionLink>>;
+const render = (app: ApplicationWithMember, safeLinks?: SafeLinks) =>
+  renderToStaticMarkup(
+    createElement("table", null, createElement("tbody", null, createElement(AdminApplicationRow, { application: app, safeLinks }))),
+  );
 
 describe("AdminApplicationRow", () => {
   it("shows the applicant's Discord name so operators can reach them", () => {
@@ -133,6 +137,99 @@ describe("AdminApplicationRow", () => {
       const html = render(application({ reviewStatus }));
       expect(html).not.toContain("app.safe.global");
       expect(html).not.toContain("addWhitelistUser");
+    }
+  });
+
+  // 取引URLの紐付けと状況の表示(Issue #137)。完了の確定は、この表示とは別の操作のまま。
+  const SAFE_TX = `0x${"a1".repeat(32)}`;
+  const TX_HASH = `0x${"c3".repeat(32)}`;
+  const safeLink = (overrides: Partial<SafeTransactionLink> = {}): SafeTransactionLink => ({
+    id: "l1",
+    applicationId: "a1",
+    step: "allowlist",
+    safeAddress: ALLOWLIST_SAFE.toLowerCase() as Address,
+    safeTxHash: SAFE_TX,
+    safeNonce: 381,
+    txHash: null,
+    observedStatus: "awaiting_confirmations",
+    observedAt: "2026-12-14T03:00:00Z",
+    linkedBy: `0x${"22".repeat(20)}` as Address,
+    createdAt: "2026-12-14T03:00:00Z",
+    ...overrides,
+  });
+
+  it("asks for the Safe transaction link while nothing is linked to the current step", () => {
+    const html = render(application());
+    expect(html).toContain("Safeの取引詳細のURL");
+    expect(html).toContain("取引を紐付ける");
+    expect(html).not.toContain("最終取得");
+    expect(html).not.toContain("Safeで続きを開く");
+  });
+
+  it("shows the linked transaction's last observed status, when it was observed, and how to continue", () => {
+    const html = render(application(), { allowlist: safeLink() });
+    expect(html).toContain("署名待ち");
+    expect(html).toContain("2026/12/14 12:00:00");
+    expect(html).toContain("状況を再取得する");
+    expect(html).toContain("Safeで続きを開く");
+    // 提案済みなら取引の詳細へ直接戻れるようにし、作成手順を繰り返させない。
+    expect(html).toContain(
+      `href="https://app.safe.global/transactions/tx?safe=matic:${ALLOWLIST_SAFE}&amp;id=multisig_${ALLOWLIST_SAFE}_${SAFE_TX}"`,
+    );
+    expect(html).toContain(SAFE_TX);
+  });
+
+  it("offers the verified tx hash for the completion record without completing anything itself", () => {
+    const html = render(application(), { allowlist: safeLink({ observedStatus: "verified", txHash: TX_HASH }) });
+    expect(html).toContain("照合済み");
+    expect(html).toContain(TX_HASH);
+    expect(html).toContain("tx hashをコピー");
+    expect(html).toContain("Allowlist 追加済みにする");
+    expect(html).toContain("申請の状態はまだ変わっていません");
+  });
+
+  it.each([
+    ["replacement_unconfirmed", "取消・置換を確認中"],
+    ["replaced", "取消・置換済み"],
+  ] as const)("does not suggest creating a new proposal while the transaction is %s", (observedStatus, label) => {
+    const html = render(application(), { allowlist: safeLink({ observedStatus }) });
+    expect(html).toContain(label);
+    expect(html).toContain("新しい提案は作成しないでください");
+  });
+
+  it("shows only the current step's transaction", () => {
+    const links = {
+      allowlist: safeLink({ observedStatus: "verified", txHash: TX_HASH }),
+      distribution: safeLink({
+        id: "l2",
+        step: "distribution",
+        safeAddress: DISTRIBUTION_SAFE.toLowerCase() as Address,
+        safeTxHash: `0x${"b2".repeat(32)}`,
+        observedStatus: "awaiting_execution",
+      }),
+    };
+    const html = render(application({ allowlistStatus: "added" }), links);
+    expect(html).toContain("実行待ち");
+    expect(html).toContain(`0x${"b2".repeat(32)}`);
+    expect(html).not.toContain(SAFE_TX);
+    expect(html).not.toContain(ALLOWLIST_SAFE);
+  });
+
+  it("lets the operator link a different transaction after a retry", () => {
+    const html = render(application(), { allowlist: safeLink({ observedStatus: "failed" }) });
+    expect(html).toContain("実行に失敗");
+    expect(html).toContain("別の取引を紐付け直す");
+    expect(html).toContain("取引を紐付ける");
+  });
+
+  it("shows no transaction controls before approval or once everything is recorded", () => {
+    const before = render(application({ reviewStatus: "pending" }), { allowlist: safeLink() });
+    const done = render(application({ allowlistStatus: "added", distributionStatus: "sent", distributionTxId: "0xabc" }), {
+      allowlist: safeLink(),
+    });
+    for (const html of [before, done]) {
+      expect(html).not.toContain("取引を紐付ける");
+      expect(html).not.toContain("最終取得");
     }
   });
 

@@ -1,0 +1,48 @@
+-- ABOUTME: 申請の工程(Allowlist追加・配布)に紐付けたSafeの取引と、最後に取得できた状態を保存する(Issue #137)。
+-- ABOUTME: 既存のテーブルと transition_application 関数は変更しない。行があるだけでは申請の状態は変わらない。
+
+-- 設計は docs/decisions/2026-11-26-safe-handoff-and-status.md の「保存構造」。
+-- テーブルの追加だけなので、アプリを前のデプロイへ戻しても、前の版はこのテーブルを読まずに動作する。
+create table application_safe_transactions (
+  id uuid primary key default gen_random_uuid(),
+  application_id uuid not null references applications(id),
+  step text not null check (step in ('allowlist', 'distribution')),
+  -- 紐付けた時点の正式なSafe。
+  safe_address text not null
+    check (safe_address = lower(safe_address)),
+  -- Safeの提案ID。実行前から存在する。同じ提案を別の申請・別の工程へ紐付けさせない。
+  safe_tx_hash text not null unique
+    check (safe_tx_hash = lower(safe_tx_hash)),
+  safe_nonce bigint not null check (safe_nonce >= 0),
+  -- 実行後のオンチェーンtx hash。未実行の間は空。1つのトランザクションで複数のSafe取引が
+  -- 実行されることがあるため、一意制約は置かない。
+  tx_hash text
+    check (tx_hash = lower(tx_hash)),
+  -- 最後に取得できた状態。値は lib/domain/safeObservation.ts の SAFE_TX_STATUSES と揃える。
+  -- 取得に失敗したときは observed_status と observed_at を書き換えない。
+  observed_status text not null
+    check (observed_status in (
+      'awaiting_confirmations',
+      'awaiting_execution',
+      'awaiting_finality',
+      'verified',
+      'unverified',
+      'failed',
+      'replacement_unconfirmed',
+      'replaced',
+      'unknown'
+    )),
+  observed_at timestamptz not null default now(),
+  linked_by text not null
+    check (linked_by = lower(linked_by)),
+  created_at timestamptz not null default now()
+);
+
+-- 再試行と置換は行を追加する。工程の現在の取引は、その工程で最後に紐付けた行。
+create index application_safe_transactions_by_application
+  on application_safe_transactions (application_id, step, created_at desc);
+
+-- アプリはサーバー側のservice_role経由でのみDBへアクセスする。
+alter table application_safe_transactions enable row level security;
+
+grant all on table application_safe_transactions to service_role;

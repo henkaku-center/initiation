@@ -16,6 +16,8 @@
 | `SUPABASE_SERVICE_ROLE_KEY` | サーバー側Repositoryの接続 | 非公開 |
 | `ADMIN_ADDRESSES` | 管理画面を使えるウォレット（カンマ区切り） | アドレス自体は公開情報だが環境変数で管理 |
 | `COMMUNITY_PULSE_GITHUB_TOKEN` | Community PulseのGitHub取得用トークン（任意・未設定でも公開取得可） | 非公開・サーバー専用 |
+| `SAFE_API_KEY` | Safe Transaction ServiceのAPIキー（任意・未設定ならキーなしで取得） | 非公開・サーバー専用 |
+| `POLYGON_RPC_URL` | Safeの取引の照合でサーバーから使うPolygonのJSON-RPC（任意） | 非公開・サーバー専用 |
 | `NEXT_PUBLIC_HENKAKU_TOKEN_ADDRESS` | Polygon上のHENKAKUコントラクト | 公開可・既定値あり |
 | `NEXT_PUBLIC_HENKAKU_TOKEN_SYMBOL` | トークン表示名 | 公開可・既定値あり |
 | `NEXT_PUBLIC_HENKAKU_TOKEN_DECIMALS` | トークン小数桁 | 公開可・既定値あり |
@@ -98,6 +100,15 @@ Polygon上のHENKAKUトークンの情報です。4つとも公開情報のた�
 ### COMMUNITY_PULSE_GITHUB_TOKEN
 
 Community Pulseが公開Issueを取得する際の任意のGitHubトークンです。未設定でも動作します。未認証のAPI利用枠では不足する場合に設定してください。サーバー専用で、ブラウザには送りません。
+
+### SAFE_API_KEY / POLYGON_RPC_URL
+
+`/admin` でSafeの取引を申請へ紐付けるときと、状況を再取得するときに、サーバーから Safe Transaction Service とPolygonを読みます（[決定事項](/decisions/2026-11-26-safe-handoff-and-status)）。どちらも任意で、サーバー専用です。ブラウザには送りません。
+
+- `SAFE_API_KEY`: 未設定ならキーなしで呼びます。ローカルと検証はキーなしで足ります。Safeはキーなしの利用を試用向けとしているため、本番では設定します。上限はキー単位ではなくアカウント単位です
+- `POLYGON_RPC_URL`: 未設定なら `NEXT_PUBLIC_POLYGON_RPC_URL`、それも未設定ならviemの既定RPC（`polygon.drpc.org`）を使います。APIキーを含むRPCのURLは、`NEXT_PUBLIC_` ではなくこちらに設定してください。`finalized` のブロックを返すRPCが必要です
+
+どちらかから取得できない場合、紐付けは保存されず、保存済みの状況は書き換わりません。tx hashを入力する完了の記録は、これらの設定に関係なく使えます。
 
 ### SAKURA_AI_API_KEY / SAKURA_AI_BASE_URL
 
