@@ -1,10 +1,10 @@
 // ABOUTME: 申請の現在の工程に、Safeの取引詳細URLを紐付ける欄と、最後に取得できた状況を表示する(Issue #137)。
-// ABOUTME: 表示するのは保存済みの状態で、取得は「紐付ける」「再取得」を押したときだけ。ここからは申請を完了にしない。
+// ABOUTME: 表示するのは保存済みの状態で、取得はボタンを押したときだけ。照合済みの取引に限り、工程の完了を確定する操作を出す。
 "use client";
 
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
-import { linkSafeTransaction, refreshSafeTransaction } from "@/app/admin/safeActions";
+import { confirmSafeStep, linkSafeTransaction, refreshSafeTransaction } from "@/app/admin/safeActions";
 import { CopyButton } from "@/components/CopyButton";
 import { formatJst } from "@/lib/datetime";
 import { safeTxUrl } from "@/lib/domain/safeHandoff";
@@ -14,8 +14,9 @@ import { safeTxStatusView } from "@/lib/safeTransactionLabels";
 import { buttonStyles, inputStyles } from "@/lib/ui";
 
 const STEP_TEXT = {
-  allowlist: { title: "2. 追加結果を確認", complete: "Allowlist 追加済みにする" },
-  distribution: { title: "4. 配布結果を確認", complete: "配布済みにする" },
+  allowlist: { title: "2. 追加結果を確認", confirm: "追加済みにして次へ" },
+  // 下の手入力の「配布済みにする」と区別できる名前にする。
+  distribution: { title: "4. 配布結果を確認", confirm: "照合結果で配布済みにする" },
 } as const;
 
 /** まだSafeで署名・実行の続きがある状態。それ以外は結果を見に行くだけになる。 */
@@ -32,20 +33,24 @@ export function AdminSafeTransaction({
 }) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
   const text = STEP_TEXT[step];
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>, onSuccess?: () => void) {
+  function run(action: () => Promise<{ ok: boolean; error?: string; notice?: string }>, onSuccess?: () => void) {
     setError(null);
+    setNotice(null);
     startTransition(async () => {
       const result = await action();
       if (result.ok) {
         onSuccess?.();
-        router.refresh();
+        setNotice(result.notice ?? null);
       } else {
         setError(result.error ?? "操作に失敗しました");
       }
+      // 完了にできなかった場合も、取り直した状況が保存されていることがある。
+      router.refresh();
     });
   }
 
@@ -113,9 +118,20 @@ export function AdminSafeTransaction({
           </dl>
           <p className="leading-6 text-foreground">
             {view.next}
-            {link.observedStatus === "verified" && ` 下の欄にこのtx hashを入力して「${text.complete}」を選ぶと、完了として記録されます。`}
+            {link.observedStatus === "verified" &&
+              ` 「${text.confirm}」を押すと、状況を取り直し、照合できた場合だけこのtx hashで完了として記録します。`}
           </p>
           <div className="flex flex-wrap items-center gap-2">
+            {link.observedStatus === "verified" && (
+              <button
+                className={buttonStyles.primary}
+                type="button"
+                disabled={pending}
+                onClick={() => run(() => confirmSafeStep({ applicationId: application.id, step }))}
+              >
+                {text.confirm}
+              </button>
+            )}
             <a
               className={buttonStyles.secondary}
               href={safeTxUrl(link.safeAddress, link.safeTxHash)}
@@ -157,6 +173,11 @@ export function AdminSafeTransaction({
             </details>
           ) : null}
         </>
+      )}
+      {notice && (
+        <p className="leading-6 text-foreground" role="status">
+          {notice}
+        </p>
       )}
       {error && (
         <p className="font-semibold text-rose-600 dark:text-rose-300" role="alert">

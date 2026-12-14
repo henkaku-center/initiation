@@ -1,5 +1,6 @@
 // ABOUTME: Safeの取引を申請の工程へ紐付けるAction・状況を再取得するActionの、認可・検証・保存の境界を検証する(Issue #137)。
-// ABOUTME: 申請と照合できない取引を保存しないこと、取得できないときに保存済みの状態を書き換えないことを確認する。
+// ABOUTME: 申請と照合できない取引を保存しないこと、取得できないときに保存済みの状態を書き換えないこと、
+// ABOUTME: 完了の確定が押された時点の照合結果だけを根拠にすることを確認する。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SAFE_OPERATIONS } from "@/lib/domain/safeHandoff";
 import type { SafeServiceTx } from "@/lib/domain/safeTransaction";
@@ -18,11 +19,13 @@ const {
   MockUnauthenticatedError,
   MockDuplicateSafeTransactionError,
   MockSafeLinkConflictError,
+  MockConcurrentTransitionError,
 } = vi.hoisted(() => {
   class MockForbiddenError extends Error {}
   class MockUnauthenticatedError extends Error {}
   class MockDuplicateSafeTransactionError extends Error {}
   class MockSafeLinkConflictError extends Error {}
+  class MockConcurrentTransitionError extends Error {}
   return {
     listAllMock: vi.fn(),
     transitionMock: vi.fn(),
@@ -36,6 +39,7 @@ const {
     MockUnauthenticatedError,
     MockDuplicateSafeTransactionError,
     MockSafeLinkConflictError,
+    MockConcurrentTransitionError,
   };
 });
 
@@ -47,6 +51,7 @@ vi.mock("@/lib/repositories", () => ({
   }),
   DuplicateSafeTransactionError: MockDuplicateSafeTransactionError,
   SafeLinkConflictError: MockSafeLinkConflictError,
+  ConcurrentTransitionError: MockConcurrentTransitionError,
 }));
 vi.mock("@/lib/auth/guards", () => ({
   requireAdmin: requireAdminMock,
@@ -56,7 +61,7 @@ vi.mock("@/lib/auth/guards", () => ({
 vi.mock("@/lib/safe/reader", () => ({ createSafeReader: () => ({}) }));
 vi.mock("@/lib/safe/observe", () => ({ observeLinkedSafeTx: observeMock }));
 
-import { linkSafeTransaction, refreshSafeTransaction } from "@/app/admin/safeActions";
+import { confirmSafeStep, linkSafeTransaction, refreshSafeTransaction } from "@/app/admin/safeActions";
 
 const ADMIN = `0x${"22".repeat(20)}` as Address;
 const APPLICANT = `0x${"11".repeat(20)}` as Address;
@@ -477,5 +482,194 @@ describe("refreshSafeTransaction", () => {
     const result = await refreshSafeTransaction(params);
     expect(result.ok).toBe(false);
     expect(observeMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("refreshSafeTransaction: 照合できなかった理由", () => {
+  it("tells the operator which checks failed, without storing them", async () => {
+    listLinksMock.mockResolvedValue([storedLink()]);
+    observeMock.mockResolvedValue({
+      ok: true,
+      tx: serviceTx({ isExecuted: true, isSuccessful: true, transactionHash: TX_HASH, blockNumber: 1 }),
+      status: "unverified",
+      problems: ["no_execution_success", "not_allowed"],
+    });
+
+    const result = await refreshSafeTransaction({ applicationId: "a1", step: "allowlist" });
+
+    expect(result.ok).toBe(true);
+    expect(result.notice).toContain("Safeの実行成功の記録がレシートにない");
+    expect(result.notice).toContain("申請者がAllowlistに追加されていない");
+    expect(recordObservationMock).toHaveBeenCalledWith({ id: "l1", observedStatus: "unverified", txHash: TX_HASH });
+  });
+
+  it("adds no notice for a status that needs no explanation", async () => {
+    listLinksMock.mockResolvedValue([storedLink()]);
+    expect(await refreshSafeTransaction({ applicationId: "a1", step: "allowlist" })).toEqual({ ok: true });
+  });
+});
+
+describe("confirmSafeStep", () => {
+  const params = { applicationId: "a1", step: "allowlist" as const };
+  const executedTx = serviceTx({ isExecuted: true, isSuccessful: true, transactionHash: TX_HASH, blockNumber: 1 });
+  const verified = { ok: true, tx: executedTx, status: "verified", problems: [] };
+
+  beforeEach(() => {
+    listLinksMock.mockResolvedValue([storedLink({ observedStatus: "verified", txHash: TX_HASH })]);
+    observeMock.mockResolvedValue(verified);
+  });
+
+  it("records the allowlist step as added with the verified on-chain tx hash", async () => {
+    const result = await confirmSafeStep(params);
+
+    expect(result).toEqual({ ok: true });
+    expect(observeMock).toHaveBeenCalledWith(expect.anything(), { step: "allowlist", applicant: APPLICANT, safeTxHash: SAFE_TX });
+    expect(transitionMock).toHaveBeenCalledTimes(1);
+    expect(transitionMock).toHaveBeenCalledWith({
+      applicationId: "a1",
+      field: "allowlist",
+      toStatus: "added",
+      expectedStatus: "pending",
+      actorAddress: ADMIN,
+      txId: TX_HASH,
+    });
+    expect(recordObservationMock).toHaveBeenCalledWith({ id: "l1", observedStatus: "verified", txHash: TX_HASH });
+  });
+
+  it("records the distribution step as sent once the allowlist is added", async () => {
+    listAllMock.mockResolvedValue([application({ allowlistStatus: "added" })]);
+    listLinksMock.mockResolvedValue([storedLink({ id: "l2", step: "distribution", observedStatus: "verified", txHash: TX_HASH })]);
+
+    const result = await confirmSafeStep({ applicationId: "a1", step: "distribution" });
+
+    expect(result).toEqual({ ok: true });
+    expect(observeMock).toHaveBeenCalledWith(expect.anything(), { step: "distribution", applicant: APPLICANT, safeTxHash: SAFE_TX });
+    expect(transitionMock).toHaveBeenCalledWith(
+      expect.objectContaining({ field: "distribution", toStatus: "sent", expectedStatus: "pending", txId: TX_HASH }),
+    );
+  });
+
+  it("completes a step whose earlier attempt was recorded as failed", async () => {
+    listAllMock.mockResolvedValue([application({ allowlistStatus: "failed" })]);
+    await confirmSafeStep(params);
+    expect(transitionMock).toHaveBeenCalledWith(expect.objectContaining({ toStatus: "added", expectedStatus: "failed" }));
+  });
+
+  it("verifies again at the moment of confirming instead of trusting the stored status", async () => {
+    // 保存済みは verified。取り直した結果が違えば、完了にしない。
+    observeMock.mockResolvedValue({ ok: true, tx: executedTx, status: "awaiting_finality", problems: ["not_finalized"] });
+
+    const result = await confirmSafeStep(params);
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("完了にしていません");
+    expect(result.error).toContain("実行結果の確定待ち");
+    expect(transitionMock).not.toHaveBeenCalled();
+    // 画面の表示は、取り直した状態へ合わせる。
+    expect(recordObservationMock).toHaveBeenCalledWith({ id: "l1", observedStatus: "awaiting_finality", txHash: TX_HASH });
+  });
+
+  it.each([
+    "awaiting_confirmations",
+    "awaiting_execution",
+    "awaiting_finality",
+    "unverified",
+    "failed",
+    "replacement_unconfirmed",
+    "replaced",
+    "replaced_executed",
+    "unknown",
+  ] as const)("never completes a step from a transaction that is %s", async (status) => {
+    observeMock.mockResolvedValue({ ok: true, tx: serviceTx(), status, problems: [] });
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(transitionMock).not.toHaveBeenCalled();
+  });
+
+  it("says which checks failed", async () => {
+    observeMock.mockResolvedValue({ ok: true, tx: executedTx, status: "unverified", problems: ["transfer_missing"] });
+    const result = await confirmSafeStep(params);
+    expect(result.error).toContain("申請者への所定の数量の送付がレシートにない");
+  });
+
+  it.each(["not_found", "unavailable"] as const)("does not complete, and keeps the stored status, when the transaction is %s", async (reason) => {
+    observeMock.mockResolvedValue({ ok: false, reason });
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("完了にしていません");
+    expect(transitionMock).not.toHaveBeenCalled();
+    expect(recordObservationMock).not.toHaveBeenCalled();
+  });
+
+  it("does not complete when the service now returns different content for the linked transaction", async () => {
+    observeMock.mockResolvedValue({ ok: false, reason: "mismatch", fields: ["data"] });
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(transitionMock).not.toHaveBeenCalled();
+    expect(recordObservationMock).not.toHaveBeenCalled();
+  });
+
+  it("does not complete without an on-chain tx hash to record", async () => {
+    observeMock.mockResolvedValue({ ...verified, tx: serviceTx({ isExecuted: true, isSuccessful: true }) });
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(transitionMock).not.toHaveBeenCalled();
+  });
+
+  it("confirms the most recently linked transaction of that step only", async () => {
+    const newer = `0x${"b2".repeat(32)}`;
+    listLinksMock.mockResolvedValue([
+      storedLink({ id: "old", createdAt: "2026-12-10T00:00:00Z" }),
+      storedLink({ id: "new", safeTxHash: newer, createdAt: "2026-12-12T00:00:00Z" }),
+    ]);
+    await confirmSafeStep(params);
+    expect(observeMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ safeTxHash: newer }));
+  });
+
+  it("reports when nothing is linked to the step", async () => {
+    listLinksMock.mockResolvedValue([]);
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(observeMock).not.toHaveBeenCalled();
+    expect(transitionMock).not.toHaveBeenCalled();
+  });
+
+  it("does nothing the second time, once the step is already recorded", async () => {
+    listAllMock.mockResolvedValue([application({ allowlistStatus: "added" })]);
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(observeMock).not.toHaveBeenCalled();
+    expect(transitionMock).not.toHaveBeenCalled();
+  });
+
+  it("does not confirm a distribution before the allowlist is added", async () => {
+    const result = await confirmSafeStep({ applicationId: "a1", step: "distribution" });
+    expect(result.ok).toBe(false);
+    expect(observeMock).not.toHaveBeenCalled();
+    expect(transitionMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a non-admin before reading anything", async () => {
+    requireAdminMock.mockRejectedValue(new MockForbiddenError());
+    expect(await confirmSafeStep(params)).toEqual({ ok: false, error: "権限がありません" });
+    expect(consumeMock).not.toHaveBeenCalled();
+    expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("counts against the status update limit, before any lookup", async () => {
+    consumeMock.mockResolvedValue(false);
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("多すぎます");
+    expect(consumeMock).toHaveBeenCalledWith(expect.objectContaining({ bucket: "application_transition", subject: ADMIN }));
+    expect(listAllMock).not.toHaveBeenCalled();
+    expect(observeMock).not.toHaveBeenCalled();
+  });
+
+  it("reports a concurrent update by another admin without recording twice", async () => {
+    transitionMock.mockRejectedValueOnce(new MockConcurrentTransitionError());
+    const result = await confirmSafeStep(params);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("他の管理者が先に状態を更新した");
   });
 });

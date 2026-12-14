@@ -1,20 +1,29 @@
-// ABOUTME: Safeの取引を申請の工程へ紐付けるServer Actionと、その状況を再取得するServer Action(Issue #137)。
-// ABOUTME: 外部の取得と照合はサーバー側で行い、照合できない取引や二重の操作になりうる取引は保存しない。申請の状態は変えない。
+// ABOUTME: Safeの取引を申請の工程へ紐付ける・状況を再取得する・照合結果で工程の完了を確定するServer Action(Issue #137)。
+// ABOUTME: 外部の取得と照合はサーバー側で行い、二重の操作になりうる取引は紐付けない。申請の状態を変えるのは完了の確定だけで、押された時点で照合を取り直す。
 "use server";
 
 import { ForbiddenError, requireAdmin, UnauthenticatedError } from "@/lib/auth/guards";
 import { consumeRateLimit, RateLimitedError } from "@/lib/auth/rateLimit";
-import { rateLimitMessage, rateLimitRules } from "@/lib/domain/rateLimits";
+import { currentStatus, validateTransition } from "@/lib/domain/applicationTransitions";
+import { rateLimitMessage, rateLimitRules, type RateLimitRule } from "@/lib/domain/rateLimits";
 import { handoffStage } from "@/lib/domain/safeHandoff";
 import { currentSafeLinks, relinkBlock } from "@/lib/domain/safeObservation";
-import { parseSafeTxUrl, type SafeStep } from "@/lib/domain/safeTransaction";
+import { parseSafeTxUrl, type ExecutionProblem, type SafeStep } from "@/lib/domain/safeTransaction";
 import type { Address, ApplicationWithMember } from "@/lib/domain/types";
-import { DuplicateSafeTransactionError, getRepositories, SafeLinkConflictError } from "@/lib/repositories";
+import { ConcurrentTransitionError, DuplicateSafeTransactionError, getRepositories, SafeLinkConflictError } from "@/lib/repositories";
 import { observeLinkedSafeTx } from "@/lib/safe/observe";
 import { createSafeReader } from "@/lib/safe/reader";
-import { proposalFieldLabel, relinkBlockMessage, safeTxUrlErrorMessage } from "@/lib/safeTransactionLabels";
+import { executionProblemLabel, proposalFieldLabel, relinkBlockMessage, safeTxStatusView, safeTxUrlErrorMessage } from "@/lib/safeTransactionLabels";
 
-type ActionResult = { ok: boolean; error?: string };
+/** `notice` は、成功した操作に添える補足(照合できなかった条件など)。保存はしない。 */
+type ActionResult = { ok: boolean; error?: string; notice?: string };
+
+/** 工程を完了として記録するときの状態値。 */
+const COMPLETED_STATUS = { allowlist: "added", distribution: "sent" } as const satisfies Record<SafeStep, string>;
+
+function problemList(problems: readonly ExecutionProblem[]): string {
+  return problems.map((problem) => executionProblemLabel[problem]).join("、");
+}
 
 const DUPLICATE_MESSAGE = "この取引は、すでに申請に紐付いています。別の申請や別の工程へは紐付けられません";
 
@@ -28,10 +37,11 @@ function isSafeStep(step: unknown): step is SafeStep {
  */
 async function resolveStep(
   params: { applicationId: string; step: SafeStep },
+  rule: RateLimitRule = rateLimitRules.safeTransactionLookup,
 ): Promise<{ ok: true; admin: Address; application: ApplicationWithMember } | { ok: false; error: string }> {
   const { address } = await requireAdmin();
   // 外部の取得より前に数える。検証に弾かれる呼び出しも数に入れる。
-  await consumeRateLimit(rateLimitRules.safeTransactionLookup, address);
+  await consumeRateLimit(rule, address);
 
   if (!isSafeStep(params.step)) return { ok: false, error: "工程の指定が正しくありません" };
   const applications = await getRepositories().applications.listAll();
@@ -185,8 +195,87 @@ export async function refreshSafeTransaction(params: { applicationId: string; st
       observedStatus: observed.status,
       txHash: observed.tx.transactionHash,
     });
+    if (observed.status === "unverified" && observed.problems.length > 0) {
+      return { ok: true, notice: `確かめられなかった条件: ${problemList(observed.problems)}` };
+    }
     return { ok: true };
   } catch (error) {
+    const handled = guardError(error);
+    if (handled) return handled;
+    throw error;
+  }
+}
+
+/**
+ * 工程に紐付けた現在の取引を取り直して照合し、照合できた場合だけ工程を完了として記録する。
+ * 保存済みの状態は根拠にしない。記録するtx hashは、照合したオンチェーンの取引のものにする。
+ */
+export async function confirmSafeStep(params: { applicationId: string; step: SafeStep }): Promise<ActionResult> {
+  try {
+    // 申請の状態を変える操作なので、状態更新の枠で数える。
+    const resolved = await resolveStep(params, rateLimitRules.applicationTransition);
+    if (!resolved.ok) return resolved;
+    const { admin, application } = resolved;
+
+    const repositories = getRepositories();
+    const links = await repositories.safeTransactions.listByApplications([application.id]);
+    const link = currentSafeLinks(links)[params.step];
+    if (!link) return { ok: false, error: "この工程には、まだ取引が紐付いていません" };
+
+    const observed = await observeLinkedSafeTx(createSafeReader(), {
+      step: params.step,
+      applicant: application.walletAddress,
+      safeTxHash: link.safeTxHash,
+    });
+    if (!observed.ok) {
+      if (observed.reason === "mismatch") {
+        return {
+          ok: false,
+          error: "取得した取引の内容が申請と一致しないため、完了にしていません。Safeで取引の内容を確認してください",
+        };
+      }
+      return {
+        ok: false,
+        error: "Safeの状況を取得できなかったため、完了にしていません。実行の失敗を意味するものではありません。時間をおいてもう一度お試しください",
+      };
+    }
+
+    // 完了にできない場合も、画面の表示は取り直した状態へ合わせる。
+    await repositories.safeTransactions.recordObservation({
+      id: link.id,
+      observedStatus: observed.status,
+      txHash: observed.tx.transactionHash,
+    });
+
+    const txId = observed.tx.transactionHash;
+    if (observed.status !== "verified" || !txId) {
+      const detail = observed.problems.length > 0 ? `（確かめられなかった条件: ${problemList(observed.problems)}）` : "";
+      return {
+        ok: false,
+        error: `実行結果を照合できなかったため、完了にしていません。現在の状況は「${safeTxStatusView[observed.status].label}」です${detail}`,
+      };
+    }
+
+    const toStatus = COMPLETED_STATUS[params.step];
+    const validation = validateTransition(application, params.step, toStatus);
+    if (!validation.ok) return { ok: false, error: validation.reason };
+
+    await repositories.applications.transition({
+      applicationId: application.id,
+      field: params.step,
+      toStatus,
+      expectedStatus: currentStatus(application, params.step),
+      actorAddress: admin,
+      txId,
+    });
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof ConcurrentTransitionError) {
+      return {
+        ok: false,
+        error: "他の管理者が先に状態を更新したため、操作を適用しませんでした。画面を再読み込みして最新の状態を確認してください",
+      };
+    }
     const handled = guardError(error);
     if (handled) return handled;
     throw error;
