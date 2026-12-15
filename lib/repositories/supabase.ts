@@ -17,6 +17,7 @@ import {
   ConcurrentTransitionError,
   DuplicateApplicationError,
   DuplicateSafeTransactionError,
+  SafeLinkConflictError,
   type ApplicationRepository,
   type CheckinRepository,
   type HealthRepository,
@@ -260,27 +261,27 @@ function toSafeTransactionLink(row: Row): SafeTransactionLink {
 }
 
 const safeTransactions: SafeTransactionRepository = {
-  async link({ applicationId, step, safeAddress, safeTxHash, safeNonce, txHash, observedStatus, linkedBy }) {
-    const { data, error } = await client()
-      .from("application_safe_transactions")
-      .insert({
-        application_id: applicationId,
-        step,
-        safe_address: safeAddress.toLowerCase(),
-        safe_tx_hash: safeTxHash.toLowerCase(),
-        safe_nonce: safeNonce,
-        tx_hash: txHash?.toLowerCase() ?? null,
-        observed_status: observedStatus,
-        linked_by: normalizeAddress(linkedBy),
-      })
-      .select()
-      .single();
+  async link({ applicationId, step, safeAddress, safeTxHash, safeNonce, txHash, observedStatus, linkedBy, expectedLinkCount }) {
+    const { data, error } = await client().rpc("link_application_safe_transaction", {
+      p_application_id: applicationId,
+      p_step: step,
+      p_safe_address: safeAddress.toLowerCase(),
+      p_safe_tx_hash: safeTxHash.toLowerCase(),
+      p_safe_nonce: safeNonce,
+      p_tx_hash: txHash?.toLowerCase() ?? null,
+      p_observed_status: observedStatus,
+      p_linked_by: normalizeAddress(linkedBy),
+      p_expected_count: expectedLinkCount,
+    });
     if (error) {
       // 一意制約は safe_tx_hash だけ。同じ提案を別の申請・別の工程へ紐付けようとした場合に当たる。
       if (error.code === "23505") throw new DuplicateSafeTransactionError();
       throw error;
     }
-    return toSafeTransactionLink(data as Row);
+    const [row] = (data ?? []) as Row[];
+    // 確かめた時点から、その工程の紐付けの件数が変わっていた。
+    if (!row) throw new SafeLinkConflictError();
+    return toSafeTransactionLink(row);
   },
 
   async listByApplications(applicationIds) {

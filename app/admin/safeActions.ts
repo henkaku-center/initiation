@@ -1,20 +1,22 @@
 // ABOUTME: Safeの取引を申請の工程へ紐付けるServer Actionと、その状況を再取得するServer Action(Issue #137)。
-// ABOUTME: 外部の取得と照合はサーバー側で行い、照合できない取引は保存しない。どちらも申請の状態は変えない。
+// ABOUTME: 外部の取得と照合はサーバー側で行い、照合できない取引や二重の操作になりうる取引は保存しない。申請の状態は変えない。
 "use server";
 
 import { ForbiddenError, requireAdmin, UnauthenticatedError } from "@/lib/auth/guards";
 import { consumeRateLimit, RateLimitedError } from "@/lib/auth/rateLimit";
 import { rateLimitMessage, rateLimitRules } from "@/lib/domain/rateLimits";
 import { handoffStage } from "@/lib/domain/safeHandoff";
-import { currentSafeLinks } from "@/lib/domain/safeObservation";
+import { currentSafeLinks, relinkBlock } from "@/lib/domain/safeObservation";
 import { parseSafeTxUrl, type SafeStep } from "@/lib/domain/safeTransaction";
 import type { Address, ApplicationWithMember } from "@/lib/domain/types";
-import { DuplicateSafeTransactionError, getRepositories } from "@/lib/repositories";
+import { DuplicateSafeTransactionError, getRepositories, SafeLinkConflictError } from "@/lib/repositories";
 import { observeLinkedSafeTx } from "@/lib/safe/observe";
 import { createSafeReader } from "@/lib/safe/reader";
-import { proposalFieldLabel, safeTxUrlErrorMessage } from "@/lib/safeTransactionLabels";
+import { proposalFieldLabel, relinkBlockMessage, safeTxUrlErrorMessage } from "@/lib/safeTransactionLabels";
 
 type ActionResult = { ok: boolean; error?: string };
+
+const DUPLICATE_MESSAGE = "この取引は、すでに申請に紐付いています。別の申請や別の工程へは紐付けられません";
 
 function isSafeStep(step: unknown): step is SafeStep {
   return step === "allowlist" || step === "distribution";
@@ -63,7 +65,16 @@ export async function linkSafeTransaction(params: {
     const parsed = parseSafeTxUrl(String(params.url ?? ""), params.step);
     if (!parsed.ok) return { ok: false, error: safeTxUrlErrorMessage[parsed.error] };
 
-    const observed = await observeLinkedSafeTx(createSafeReader(), {
+    const repositories = getRepositories();
+    const stepLinks = (await repositories.safeTransactions.listByApplications([application.id])).filter(
+      (link) => link.step === params.step,
+    );
+    if (stepLinks.some((link) => link.safeTxHash.toLowerCase() === parsed.safeTxHash)) {
+      return { ok: false, error: DUPLICATE_MESSAGE };
+    }
+
+    const reader = createSafeReader();
+    const observed = await observeLinkedSafeTx(reader, {
       step: params.step,
       applicant: application.walletAddress,
       safeTxHash: parsed.safeTxHash,
@@ -88,7 +99,30 @@ export async function linkSafeTransaction(params: {
       };
     }
 
-    await getRepositories().safeTransactions.link({
+    // すでに紐付いた取引があれば、すべて取得し直し、どれも二度と実行されず結果も出ていないと
+    // 確かめられたときだけ紐付ける。保存済みの状態は古い可能性があるため根拠にしない。
+    const existing = [];
+    for (const link of stepLinks) {
+      const current = await observeLinkedSafeTx(reader, {
+        step: params.step,
+        applicant: application.walletAddress,
+        safeTxHash: link.safeTxHash,
+      });
+      if (!current.ok) {
+        return {
+          ok: false,
+          error: "この工程に紐付いている取引の状況を確認できなかったため、二重の操作を防ぐために紐付けていません。時間をおいてからもう一度お試しください",
+        };
+      }
+      existing.push({ link, status: current.status, tx: current.tx });
+    }
+    for (const { link, status, tx } of existing) {
+      await repositories.safeTransactions.recordObservation({ id: link.id, observedStatus: status, txHash: tx.transactionHash });
+    }
+    const block = relinkBlock(existing, observed.tx);
+    if (block) return { ok: false, error: relinkBlockMessage[block] };
+
+    await repositories.safeTransactions.link({
       applicationId: application.id,
       step: params.step,
       safeAddress: observed.tx.safe,
@@ -97,11 +131,18 @@ export async function linkSafeTransaction(params: {
       txHash: observed.tx.transactionHash,
       observedStatus: observed.status,
       linkedBy: admin,
+      // 確かめてから保存するまでの間に、別の管理者が紐付けていたら保存しない。
+      // 行は削除しないため、件数が変わっていれば別の紐付けがあったことになる。
+      expectedLinkCount: stepLinks.length,
     });
     return { ok: true };
   } catch (error) {
-    if (error instanceof DuplicateSafeTransactionError) {
-      return { ok: false, error: "この取引は、すでに申請に紐付いています。別の申請や別の工程へは紐付けられません" };
+    if (error instanceof DuplicateSafeTransactionError) return { ok: false, error: DUPLICATE_MESSAGE };
+    if (error instanceof SafeLinkConflictError) {
+      return {
+        ok: false,
+        error: "確認している間に、この工程へ別の取引が紐付けられました。画面を再読み込みして最新の状況を確認してください",
+      };
     }
     const handled = guardError(error);
     if (handled) return handled;

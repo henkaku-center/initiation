@@ -161,7 +161,7 @@ Supabase PostgreSQL
 
 状態を変えると `application_events` テーブルに、実行者のアドレス・時刻・変更前後の状態・理由・tx hashが記録されます。**この監査ログは、誰がいつ何を承認したかを後から追えるようにするためのものです。** Allowlist追加とトークン配布は人手のオンチェーン操作なので、記録が唯一の裏付けになります。
 
-承認後の工程には、Safeで作成した提案を紐付けられます（`application_safe_transactions` テーブル、[決定事項](/decisions/2026-11-26-safe-handoff-and-status)）。保存するのは提案ID・実行後のtx hash・最後に取得できた状況で、**この行は申請の状態を変えません。** 状況は Safe Transaction Service とPolygonからサーバー側（`lib/safe/`）で取得し、照合の判定は `lib/domain/safeTransaction.ts` と `lib/domain/safeObservation.ts` の純粋関数が行います。取得は紐付けと再取得の操作時だけで、一覧の表示では外部を呼びません。
+承認後の工程には、Safeで作成した提案を紐付けられます（`application_safe_transactions` テーブル、[決定事項](/decisions/2026-11-26-safe-handoff-and-status)）。保存するのは提案ID・実行後のtx hash・最後に取得できた状況で、**この行は申請の状態を変えません。** 状況は Safe Transaction Service とPolygonからサーバー側（`lib/safe/`）で取得し、照合の判定は `lib/domain/safeTransaction.ts` と `lib/domain/safeObservation.ts` の純粋関数が行います。取得は紐付けと再取得の操作時だけで、一覧の表示では外部を呼びません。工程に別の取引を紐付けるときは、紐付け済みの取引をすべて取得し直し、どれも二度と実行されず結果も出ていないと確かめてから、DB関数 `link_application_safe_transaction` で件数を条件に保存します（二重の提案を防ぐ。[決定事項](/decisions/2026-12-15-safe-duplicate-proposal-guard)）。
 
 ## オンチェーン操作を自動化していない理由
 

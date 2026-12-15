@@ -64,7 +64,10 @@ export type SafeTxStatus =
   | "unverified"
   | "failed"
   | "replacement_unconfirmed"
+  /** 同じnonceで別の取引の実行が確定し、その工程の結果は出ていない。新しい提案を作成できる。 */
   | "replaced"
+  /** 同じnonceで別の取引の実行が確定し、置換先などでその工程の結果がすでに出ている。 */
+  | "replaced_executed"
   | "unknown";
 
 /**

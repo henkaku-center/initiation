@@ -77,7 +77,7 @@ APIキー・ユーザー名・ウォレットアドレス・Cookieは送信し�
 | `20260810000001_rate_limits.sql` | 操作回数を制限するテーブルと関数 |
 | `20260920000001_member_discord_username.sql` | 申請に必要なDiscord名を保存する `members.discord_username` |
 | `20260920000002_checkin_note.sql` | チェックインのSignalを保存する `checkins.note` |
-| `20261214000001_application_safe_transactions.sql` | 申請の工程に紐付けたSafeの取引と、最後に取得できた状況を保存するテーブル |
+| `20261214000001_application_safe_transactions.sql` | 申請の工程に紐付けたSafeの取引と、最後に取得できた状況を保存するテーブル。紐付けを件数の条件付きで保存する関数 `link_application_safe_transaction` |
 
 テーブルの構成は[アーキテクチャ](./architecture.md)、ローカルDBの準備は[開発環境のセットアップ](./setup.md)を参照してください。
 

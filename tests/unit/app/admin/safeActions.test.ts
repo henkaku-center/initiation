@@ -17,10 +17,12 @@ const {
   MockForbiddenError,
   MockUnauthenticatedError,
   MockDuplicateSafeTransactionError,
+  MockSafeLinkConflictError,
 } = vi.hoisted(() => {
   class MockForbiddenError extends Error {}
   class MockUnauthenticatedError extends Error {}
   class MockDuplicateSafeTransactionError extends Error {}
+  class MockSafeLinkConflictError extends Error {}
   return {
     listAllMock: vi.fn(),
     transitionMock: vi.fn(),
@@ -33,6 +35,7 @@ const {
     MockForbiddenError,
     MockUnauthenticatedError,
     MockDuplicateSafeTransactionError,
+    MockSafeLinkConflictError,
   };
 });
 
@@ -43,6 +46,7 @@ vi.mock("@/lib/repositories", () => ({
     rateLimits: { consume: consumeMock },
   }),
   DuplicateSafeTransactionError: MockDuplicateSafeTransactionError,
+  SafeLinkConflictError: MockSafeLinkConflictError,
 }));
 vi.mock("@/lib/auth/guards", () => ({
   requireAdmin: requireAdminMock,
@@ -137,6 +141,7 @@ describe("linkSafeTransaction", () => {
       txHash: null,
       observedStatus: "awaiting_confirmations",
       linkedBy: ADMIN,
+      expectedLinkCount: 0,
     });
   });
 
@@ -252,6 +257,153 @@ describe("linkSafeTransaction", () => {
   it("lets unexpected repository errors surface", async () => {
     linkMock.mockRejectedValue(new Error("db down"));
     await expect(linkSafeTransaction(params)).rejects.toThrow("db down");
+  });
+});
+
+describe("linkSafeTransaction: 二重の提案を防ぐ", () => {
+  const OLD_TX = `0x${"b2".repeat(32)}`;
+  const NEW_TX = SAFE_TX;
+  const params = { applicationId: "a1", step: "allowlist" as const, url: ALLOWLIST_URL };
+  const existing = (overrides: Partial<SafeTransactionLink> = {}) =>
+    storedLink({ id: "old", safeTxHash: OLD_TX, safeNonce: 380, createdAt: "2026-12-13T00:00:00Z", ...overrides });
+
+  /** 既存の取引と新しい取引の、取得し直した結果を取引ごとに返す。 */
+  function observeEach(results: Record<string, unknown>) {
+    observeMock.mockImplementation(async (_reader: unknown, input: { safeTxHash: string }) => results[input.safeTxHash]);
+  }
+  const fresh = (hash: string, status: string, tx: Partial<SafeServiceTx> = {}) => ({
+    ok: true,
+    tx: serviceTx({ safeTxHash: hash, ...tx }),
+    status,
+    problems: [],
+  });
+  const newProposal = fresh(NEW_TX, "awaiting_confirmations", { nonce: 381 });
+
+  it.each(["awaiting_confirmations", "awaiting_execution"])(
+    "does not link another proposal while the existing one is %s",
+    async (status) => {
+      listLinksMock.mockResolvedValue([existing({ observedStatus: "failed" })]);
+      observeEach({ [OLD_TX]: fresh(OLD_TX, status, { nonce: 380 }), [NEW_TX]: newProposal });
+
+      const result = await linkSafeTransaction(params);
+
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain("署名・実行されうる提案");
+      expect(linkMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("judges by the state fetched now, not the stored one", async () => {
+    listLinksMock.mockResolvedValue([existing({ observedStatus: "awaiting_execution" })]);
+    observeEach({ [OLD_TX]: fresh(OLD_TX, "failed", { nonce: 380, isExecuted: true, isSuccessful: false }), [NEW_TX]: newProposal });
+
+    const result = await linkSafeTransaction(params);
+
+    expect(result).toEqual({ ok: true });
+    expect(linkMock).toHaveBeenCalledWith(expect.objectContaining({ safeTxHash: NEW_TX, expectedLinkCount: 1 }));
+    // 取得し直した既存の取引の状態も保存する。
+    expect(recordObservationMock).toHaveBeenCalledWith({ id: "old", observedStatus: "failed", txHash: null });
+  });
+
+  it("checks every link of the step, not only the latest", async () => {
+    listLinksMock.mockResolvedValue([
+      existing({ id: "older", safeTxHash: `0x${"b3".repeat(32)}`, createdAt: "2026-12-12T00:00:00Z" }),
+      existing(),
+    ]);
+    observeEach({
+      [`0x${"b3".repeat(32)}`]: fresh(`0x${"b3".repeat(32)}`, "awaiting_execution", { nonce: 379 }),
+      [OLD_TX]: fresh(OLD_TX, "replaced", { nonce: 380 }),
+      [NEW_TX]: newProposal,
+    });
+
+    const result = await linkSafeTransaction(params);
+
+    expect(result.ok).toBe(false);
+    expect(linkMock).not.toHaveBeenCalled();
+  });
+
+  it("allows a new proposal once the existing one is replaced without the operation being done", async () => {
+    listLinksMock.mockResolvedValue([existing()]);
+    observeEach({ [OLD_TX]: fresh(OLD_TX, "replaced", { nonce: 380 }), [NEW_TX]: newProposal });
+    expect(await linkSafeTransaction(params)).toEqual({ ok: true });
+    expect(linkMock).toHaveBeenCalled();
+  });
+
+  it("does not link a new proposal when the replacement already did the operation", async () => {
+    listLinksMock.mockResolvedValue([existing()]);
+    observeEach({ [OLD_TX]: fresh(OLD_TX, "replaced_executed", { nonce: 380 }), [NEW_TX]: newProposal });
+
+    const result = await linkSafeTransaction(params);
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("置換先の取引");
+    expect(linkMock).not.toHaveBeenCalled();
+  });
+
+  it("links the transaction executed at the existing proposal's nonce", async () => {
+    listLinksMock.mockResolvedValue([existing()]);
+    observeEach({
+      [OLD_TX]: fresh(OLD_TX, "replaced_executed", { nonce: 380 }),
+      [NEW_TX]: fresh(NEW_TX, "verified", { nonce: 380, isExecuted: true, isSuccessful: true, transactionHash: TX_HASH, blockNumber: 1 }),
+    });
+    expect(await linkSafeTransaction(params)).toEqual({ ok: true });
+    expect(linkMock).toHaveBeenCalledWith(expect.objectContaining({ safeTxHash: NEW_TX, observedStatus: "verified" }));
+  });
+
+  it("does not link another transaction while the existing one is executed", async () => {
+    listLinksMock.mockResolvedValue([existing()]);
+    observeEach({
+      [OLD_TX]: fresh(OLD_TX, "verified", { nonce: 380, isExecuted: true, isSuccessful: true, transactionHash: TX_HASH, blockNumber: 1 }),
+      [NEW_TX]: newProposal,
+    });
+    const result = await linkSafeTransaction(params);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("すでに実行されています");
+    expect(linkMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["unavailable", { ok: false, reason: "unavailable" }],
+    ["not found", { ok: false, reason: "not_found" }],
+    ["no longer matching", { ok: false, reason: "mismatch", fields: ["data"] }],
+  ])("does not link while an existing transaction is %s", async (_name, observation) => {
+    listLinksMock.mockResolvedValue([existing()]);
+    observeEach({ [OLD_TX]: observation, [NEW_TX]: newProposal });
+
+    const result = await linkSafeTransaction(params);
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("紐付けていません");
+    expect(linkMock).not.toHaveBeenCalled();
+    expect(recordObservationMock).not.toHaveBeenCalled();
+  });
+
+  it("ignores links of the other step", async () => {
+    listAllMock.mockResolvedValue([application({ allowlistStatus: "added" })]);
+    listLinksMock.mockResolvedValue([existing({ step: "allowlist", observedStatus: "verified" })]);
+    observeMock.mockResolvedValue(fresh(NEW_TX, "awaiting_confirmations", { safe: SAFE_OPERATIONS.distributionSafe }));
+
+    const result = await linkSafeTransaction({ applicationId: "a1", step: "distribution", url: txUrl(SAFE_OPERATIONS.distributionSafe) });
+
+    expect(result).toEqual({ ok: true });
+    expect(observeMock).toHaveBeenCalledTimes(1);
+    expect(linkMock).toHaveBeenCalledWith(expect.objectContaining({ step: "distribution", expectedLinkCount: 0 }));
+  });
+
+  it("reports the same proposal as already linked without fetching the others", async () => {
+    listLinksMock.mockResolvedValue([existing({ safeTxHash: NEW_TX })]);
+    const result = await linkSafeTransaction(params);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("すでに申請に紐付いています");
+    expect(observeMock).not.toHaveBeenCalled();
+    expect(linkMock).not.toHaveBeenCalled();
+  });
+
+  it("does not link when another admin linked a transaction in the meantime", async () => {
+    linkMock.mockRejectedValue(new MockSafeLinkConflictError());
+    const result = await linkSafeTransaction(params);
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("再読み込み");
   });
 });
 

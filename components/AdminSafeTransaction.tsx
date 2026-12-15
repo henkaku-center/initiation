@@ -8,6 +8,7 @@ import { linkSafeTransaction, refreshSafeTransaction } from "@/app/admin/safeAct
 import { CopyButton } from "@/components/CopyButton";
 import { formatJst } from "@/lib/datetime";
 import { safeTxUrl } from "@/lib/domain/safeHandoff";
+import { NEW_PROPOSAL_STATUSES, RELINK_STATUSES } from "@/lib/domain/safeObservation";
 import type { ApplicationWithMember, SafeTransactionLink, SafeTxStatus } from "@/lib/domain/types";
 import { safeTxStatusView } from "@/lib/safeTransactionLabels";
 import { buttonStyles, inputStyles } from "@/lib/ui";
@@ -132,16 +133,29 @@ export function AdminSafeTransaction({
               状況を再取得する
             </button>
           </div>
-          {/* 再試行や置換のときは、元の行を残したまま新しい取引を紐付ける。 */}
-          <details>
-            <summary className="cursor-pointer text-muted">別の取引を紐付け直す</summary>
-            <div className="mt-2 space-y-2">
-              <p className="leading-6 text-muted">
-                提案を作り直した場合や、置換先の取引で結果を確認する場合に使います。これまでの紐付けは記録として残ります。
-              </p>
-              {linkForm}
-            </div>
-          </details>
+          {/* 再試行や置換のときは、元の行を残したまま新しい取引を紐付ける。紐付いた提案がまだ実行されうる間は出さない。
+              表示は保存済みの状態によるもので、紐付けるときにサーバーが取得し直して確かめる。 */}
+          {NEW_PROPOSAL_STATUSES.includes(link.observedStatus) ? (
+            <details>
+              <summary className="cursor-pointer text-muted">別の取引を紐付け直す</summary>
+              <div className="mt-2 space-y-2">
+                <p className="leading-6 text-muted">
+                  提案を作り直した場合に使います。紐付けるときに、これまでの取引が実行されず、結果も出ていないことを確かめます。これまでの紐付けは記録として残ります。
+                </p>
+                {linkForm}
+              </div>
+            </details>
+          ) : RELINK_STATUSES.includes(link.observedStatus) ? (
+            <details>
+              <summary className="cursor-pointer text-muted">置換先の取引を紐付ける</summary>
+              <div className="mt-2 space-y-2">
+                <p className="leading-6 text-muted">
+                  Safeで、この提案と同じnonceで実行された取引の詳細を開き、そのURLを貼り付けてください。それ以外の取引は紐付けられません。これまでの紐付けは記録として残ります。
+                </p>
+                {linkForm}
+              </div>
+            </details>
+          ) : null}
         </>
       )}
       {error && (

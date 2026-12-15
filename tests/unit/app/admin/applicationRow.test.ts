@@ -190,11 +190,67 @@ describe("AdminApplicationRow", () => {
 
   it.each([
     ["replacement_unconfirmed", "取消・置換を確認中"],
-    ["replaced", "取消・置換済み"],
+    ["replaced_executed", "置換先で処理済み"],
   ] as const)("does not suggest creating a new proposal while the transaction is %s", (observedStatus, label) => {
     const html = render(application(), { allowlist: safeLink({ observedStatus }) });
     expect(html).toContain(label);
     expect(html).toContain("新しい提案は作成しないでください");
+  });
+
+  // 二重の提案を防ぐ。提案済みの工程では、新しい提案の作成手順と紐付け直しを出さない。
+  const PROPOSED = [
+    "awaiting_confirmations",
+    "awaiting_execution",
+    "awaiting_finality",
+    "verified",
+    "unverified",
+    "unknown",
+    "replacement_unconfirmed",
+    "replaced_executed",
+  ] as const;
+
+  it.each(PROPOSED)("hides the steps for creating a proposal once a proposal is %s", (observedStatus) => {
+    const html = render(application(), { allowlist: safeLink({ observedStatus }) });
+    expect(html).not.toContain("Allowlist用Safeを開く");
+    expect(html).not.toContain("Transaction Builder");
+    expect(html).toContain("提案は作成済みです");
+    // 署名時に二者で照合できるよう、値は出し続ける。
+    expect(html).toContain("申請者アドレスをコピー");
+  });
+
+  it("hides the steps for creating a distribution proposal once one is linked", () => {
+    const html = render(application({ allowlistStatus: "added" }), {
+      distribution: safeLink({ step: "distribution", safeAddress: DISTRIBUTION_SAFE.toLowerCase() as Address, observedStatus: "awaiting_execution" }),
+    });
+    expect(html).not.toContain("配布用Safeを開く");
+    expect(html).not.toContain("Send tokens");
+    expect(html).toContain("提案は作成済みです");
+  });
+
+  it.each(["awaiting_confirmations", "awaiting_execution", "awaiting_finality", "verified", "unverified", "unknown"] as const)(
+    "offers no way to link another transaction while the proposal is %s",
+    (observedStatus) => {
+      const html = render(application(), { allowlist: safeLink({ observedStatus }) });
+      expect(html).not.toContain("別の取引を紐付け直す");
+      expect(html).not.toContain("取引を紐付ける");
+    },
+  );
+
+  it.each(["replacement_unconfirmed", "replaced_executed"] as const)(
+    "offers linking only the replacing transaction while the proposal is %s",
+    (observedStatus) => {
+      const html = render(application(), { allowlist: safeLink({ observedStatus }) });
+      expect(html).toContain("置換先の取引を紐付ける");
+      expect(html).toContain("取引を紐付ける");
+    },
+  );
+
+  it.each(["failed", "replaced"] as const)("shows the steps for a new proposal again once the proposal is %s", (observedStatus) => {
+    const html = render(application(), { allowlist: safeLink({ observedStatus }) });
+    expect(html).toContain("Allowlist用Safeを開く");
+    expect(html).toContain("Transaction Builder");
+    expect(html).toContain("別の取引を紐付け直す");
+    expect(html).not.toContain("提案は作成済みです");
   });
 
   it("shows only the current step's transaction", () => {

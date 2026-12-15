@@ -120,7 +120,27 @@ describe("observeLinkedSafeTx", () => {
 
     expect(r.executedAtNonce).toHaveBeenCalledWith(queued.safe, queued.nonce);
     expect(r.receipt).toHaveBeenCalledWith(replacement.transactionHash);
-    expect(result).toMatchObject({ ok: true, status: "replaced" });
+    expect(result).toMatchObject({ ok: true, status: "replaced_executed" });
+    expect(r.isAllowed).toHaveBeenCalledWith(ALLOWLISTED);
+  });
+
+  it("is replaced when the applicant is still not allowlisted after the replacement", async () => {
+    const replacement: SafeServiceTx = { ...allowlistTx, safeTxHash: `0x${"cd".repeat(32)}` };
+    const replacementReceipt: SafeReceipt = {
+      ...allowlistReceipt,
+      logs: allowlistReceipt.logs.map((log) => ({
+        ...log,
+        data: log.data.replace(allowlistTx.safeTxHash.slice(2), replacement.safeTxHash.slice(2)),
+      })),
+    };
+    const r = reader({
+      serviceTx: vi.fn(async () => ({ status: "found" as const, tx: queued })),
+      safeNonce: vi.fn(async () => queued.nonce + 1),
+      executedAtNonce: vi.fn(async () => [replacement]),
+      receipt: vi.fn(async () => replacementReceipt),
+      isAllowed: vi.fn(async () => false),
+    });
+    expect(await observeLinkedSafeTx(r, input)).toMatchObject({ ok: true, status: "replaced" });
   });
 
   it("keeps the replacement unconfirmed while the executed transactions cannot be read", async () => {

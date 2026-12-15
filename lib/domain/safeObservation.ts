@@ -1,7 +1,9 @@
 // ABOUTME: Safe Transaction ServiceとPolygonから取得した結果を、申請の工程に表示・保存する1つの状態へまとめる(Issue #137)。
 // ABOUTME: 外部の取得は行わない。確認できない間は「照合済み」にも「不一致」にもせず、待つ側の状態にする。
 import type { SafeTransactionLink, SafeTxStatus } from "./types";
+import { SAFE_OPERATIONS } from "./safeHandoff";
 import {
+  receiptSendsToken,
   safeTxPhase,
   verifyExecution,
   type ExecutedSafeTx,
@@ -22,6 +24,7 @@ export const SAFE_TX_STATUSES = [
   "failed",
   "replacement_unconfirmed",
   "replaced",
+  "replaced_executed",
   "unknown",
 ] as const satisfies readonly SafeTxStatus[];
 
@@ -68,7 +71,15 @@ export function observeSafeTx(input: {
       finalizedBlock: snapshot.finalizedBlock,
     });
     // 未実行の取引なので executed にはならない。型の上でだけ残る値は unknown へ寄せる。
-    return { status: phase === "executed" ? "unknown" : phase, problems: [] };
+    if (phase === "executed") return { status: "unknown", problems: [] };
+    if (phase === "replaced") {
+      // 置換先でこの工程の結果がすでに出ていれば、新しい提案は二重の操作になる。
+      // 確かめられない間は「置換済み」にせず、確認中に留める。
+      const applied = replacementApplied({ ...input, operations: input.operations ?? SAFE_OPERATIONS });
+      const status = applied === null ? "replacement_unconfirmed" : applied ? "replaced_executed" : "replaced";
+      return { status, problems: [] };
+    }
+    return { status: phase, problems: [] };
   }
 
   if (tx.isSuccessful === false) return { status: "failed", problems: [] };
@@ -87,6 +98,81 @@ export function observeSafeTx(input: {
   if (problems.length === 0) return { status: "verified", problems };
   if (problems.every((problem) => isTransient(problem, snapshot))) return { status: "awaiting_finality", problems };
   return { status: "unverified", problems };
+}
+
+/**
+ * 取消・置換された取引について、置換先(同じnonceで実行された別の取引)などで
+ * この工程の結果がすでに出ているか。確かめられなければ null。
+ * - Allowlist: 申請者が isAllowed であれば、どの取引で追加されたかを問わず出ているとみなす
+ * - 配布: 置換先のレシートに、配布用Safeから申請者へのHENKAKUの送付があれば出ているとみなす
+ */
+function replacementApplied(input: {
+  step: SafeStep;
+  applicant: string;
+  snapshot: SafeTxSnapshot;
+  operations: SafeOperations;
+}): boolean | null {
+  const { snapshot, operations } = input;
+  if (input.step === "allowlist") return snapshot.allowed;
+
+  const replacements = (snapshot.executedAtNonce ?? []).filter(
+    ({ tx }) => tx.isExecuted && tx.nonce === snapshot.tx.nonce && tx.safeTxHash.toLowerCase() !== snapshot.tx.safeTxHash.toLowerCase(),
+  );
+  if (replacements.length === 0 || replacements.some(({ receipt }) => receipt === null)) return null;
+  return replacements.some(({ receipt }) =>
+    receiptSendsToken({ receipt: receipt!, token: operations.tokenAddress, from: operations.distributionSafe, to: input.applicant }),
+  );
+}
+
+/** 新しい提案を作成して紐付けてよい状態。元の提案はもう実行されず、結果も出ていない。 */
+export const NEW_PROPOSAL_STATUSES: readonly SafeTxStatus[] = ["failed", "replaced"];
+/** 別の取引を紐付け直せる状態。置換先の取引(同じnonceで実行された取引)の紐付けを含む。 */
+export const RELINK_STATUSES: readonly SafeTxStatus[] = [...NEW_PROPOSAL_STATUSES, "replaced_executed", "replacement_unconfirmed"];
+
+/** 別の取引の紐付けを断る理由。 */
+export type RelinkBlock =
+  /** 既存の提案が、まだ署名・実行されうる。 */
+  | "pending"
+  /** 既存の提案が実行済み(確定待ち・照合できないものを含む)。 */
+  | "executed"
+  /** 既存の提案は置換されたが、置換先などで結果が出ている。 */
+  | "replaced_executed"
+  /** 既存の提案が実行されないことを、まだ確かめられない。 */
+  | "unconfirmed";
+
+const BLOCK_BY_STATUS: Record<SafeTxStatus, RelinkBlock | null> = {
+  awaiting_confirmations: "pending",
+  awaiting_execution: "pending",
+  awaiting_finality: "executed",
+  verified: "executed",
+  unverified: "executed",
+  failed: null,
+  replacement_unconfirmed: "unconfirmed",
+  replaced: null,
+  replaced_executed: "replaced_executed",
+  unknown: "unconfirmed",
+};
+
+/**
+ * 工程にすでに紐付いた取引(取得し直した状態)があるとき、別の取引 `next` を紐付けてよいか。
+ * 紐付けてよければ null。既存の取引はすべて確かめる(最後に紐付けたものだけではない)。
+ *
+ * 既存の提案が失敗・置換済み(置換先で結果が出ていない)なら、新しい提案を紐付けてよい。
+ * それ以外でも、`next` が既存の提案と同じSafe・同じnonceで実行済みなら、既存の提案は
+ * もう実行できないため紐付けてよい(置換先の取引を紐付け直す場合)。
+ */
+export function relinkBlock(
+  existing: readonly { status: SafeTxStatus; tx: SafeServiceTx }[],
+  next: SafeServiceTx,
+): RelinkBlock | null {
+  for (const { status, tx } of existing) {
+    const block = BLOCK_BY_STATUS[status];
+    if (block === null) continue;
+    const consumesNonce =
+      next.isExecuted && !tx.isExecuted && next.nonce === tx.nonce && next.safe.toLowerCase() === tx.safe.toLowerCase();
+    if (!consumesNonce) return block;
+  }
+  return null;
 }
 
 /** 工程ごとの現在の取引。その工程で最後に紐付けた行とする(再試行と置換は行を追加する)。 */

@@ -58,6 +58,8 @@ export interface SafeTransactionRepository {
   /**
    * 取引を工程へ紐付ける。再試行と置換は行を追加し、既存の行は書き換えない。
    * 同じ提案ID(safeTxHash)がすでに紐付いている場合は DuplicateSafeTransactionError を投げる。
+   * その工程に紐付いた行の数が expectedLinkCount と異なる場合(確かめた後に別の紐付けがあった場合)は、
+   * 保存せずに SafeLinkConflictError を投げる。
    */
   link(params: {
     applicationId: string;
@@ -68,6 +70,7 @@ export interface SafeTransactionRepository {
     txHash: string | null;
     observedStatus: SafeTxStatus;
     linkedBy: Address;
+    expectedLinkCount: number;
   }): Promise<SafeTransactionLink>;
   /** 指定した申請に紐付いた取引を、紐付けた時刻の新しい順で返す。 */
   listByApplications(applicationIds: string[]): Promise<SafeTransactionLink[]>;
@@ -104,6 +107,14 @@ export class DuplicateApplicationError extends Error {
   constructor(message = "active application already exists") {
     super(message);
     this.name = "DuplicateApplicationError";
+  }
+}
+
+/** 紐付けを確かめた後、保存するまでの間に、同じ申請・工程へ別の取引が紐付けられたことを示す。 */
+export class SafeLinkConflictError extends Error {
+  constructor(message = "another safe transaction was linked to the step") {
+    super(message);
+    this.name = "SafeLinkConflictError";
   }
 }
 

@@ -30,6 +30,7 @@ create table application_safe_transactions (
       'failed',
       'replacement_unconfirmed',
       'replaced',
+      'replaced_executed',
       'unknown'
     )),
   observed_at timestamptz not null default now(),
@@ -46,3 +47,56 @@ create index application_safe_transactions_by_application
 alter table application_safe_transactions enable row level security;
 
 grant all on table application_safe_transactions to service_role;
+
+-- 工程へ取引を紐付ける。アプリは、その工程に紐付いた既存の取引がどれも二度と実行されず
+-- 結果も出ていないことを外部から確かめてから呼ぶ(二重の提案を防ぐ。lib/domain/safeObservation.ts の relinkBlock)。
+-- 確かめた後に別の管理者が紐付けていた場合に備え、確かめた時点の件数(p_expected_count)と
+-- 現在の件数が異なれば保存せずに NULL を返す。行は削除しないため、件数が変われば別の紐付けがあったことになる。
+-- 同じ申請への同時の呼び出しは、申請の行のロックで1つずつ処理する。
+create function public.link_application_safe_transaction(
+  p_application_id uuid,
+  p_step text,
+  p_safe_address text,
+  p_safe_tx_hash text,
+  p_safe_nonce bigint,
+  p_tx_hash text,
+  p_observed_status text,
+  p_linked_by text,
+  p_expected_count integer
+) returns setof public.application_safe_transactions
+language plpgsql
+set search_path = public, pg_temp
+as $$
+declare
+  v_count integer;
+begin
+  perform 1 from public.applications where id = p_application_id for update;
+
+  select count(*) into v_count
+  from public.application_safe_transactions
+  where application_id = p_application_id and step = p_step;
+
+  if v_count <> p_expected_count then
+    return;
+  end if;
+
+  return query
+  with inserted as (
+    insert into public.application_safe_transactions (
+      application_id, step, safe_address, safe_tx_hash, safe_nonce, tx_hash, observed_status, linked_by
+    ) values (
+      p_application_id, p_step, p_safe_address, p_safe_tx_hash, p_safe_nonce, p_tx_hash, p_observed_status, p_linked_by
+    )
+    returning *
+  )
+  select * from inserted;
+end;
+$$;
+
+revoke execute on function public.link_application_safe_transaction(
+  uuid, text, text, text, bigint, text, text, text, integer
+) from public, anon, authenticated;
+
+grant execute on function public.link_application_safe_transaction(
+  uuid, text, text, text, bigint, text, text, text, integer
+) to service_role;

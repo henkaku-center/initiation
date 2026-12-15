@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { normalizeAddress } from "@/lib/domain/address";
 import { SAFE_OPERATIONS } from "@/lib/domain/safeHandoff";
-import { DuplicateSafeTransactionError, getRepositories } from "@/lib/repositories";
+import { DuplicateSafeTransactionError, getRepositories, SafeLinkConflictError } from "@/lib/repositories";
 import { testClient, truncateAll } from "@/tests/support/repositories";
 
 const ADDR = normalizeAddress("0x1111111111111111111111111111111111111111");
@@ -29,6 +29,7 @@ const link = (applicationId: string, overrides: Record<string, unknown> = {}) =>
   txHash: null,
   observedStatus: "awaiting_confirmations" as const,
   linkedBy: ADMIN,
+  expectedLinkCount: 0,
   ...overrides,
 });
 
@@ -89,10 +90,37 @@ describe("safeTransactions repository (local supabase)", () => {
     const { safeTransactions } = getRepositories();
     const app = await newApplication();
     const first = await safeTransactions.link(link(app.id));
-    const retry = await safeTransactions.link(link(app.id, { safeTxHash: HASH_B, safeNonce: 382 }));
+    const retry = await safeTransactions.link(link(app.id, { safeTxHash: HASH_B, safeNonce: 382, expectedLinkCount: 1 }));
 
     const listed = await safeTransactions.listByApplications([app.id]);
     expect(listed.map((row) => row.id)).toEqual([retry.id, first.id]);
+  });
+
+  it("does not save when another transaction was linked to the step after the check", async () => {
+    const { safeTransactions } = getRepositories();
+    const app = await newApplication();
+    const first = await safeTransactions.link(link(app.id));
+
+    // 2人目の管理者は、1人目の紐付けより前の状態(0件)を確かめていた。
+    await expect(safeTransactions.link(link(app.id, { safeTxHash: HASH_B, expectedLinkCount: 0 }))).rejects.toBeInstanceOf(
+      SafeLinkConflictError,
+    );
+    expect((await safeTransactions.listByApplications([app.id])).map((row) => row.id)).toEqual([first.id]);
+  });
+
+  it("counts the links of each step separately", async () => {
+    const { safeTransactions } = getRepositories();
+    const app = await newApplication();
+    await safeTransactions.link(link(app.id, { observedStatus: "verified" }));
+    const distribution = await safeTransactions.link(link(app.id, { step: "distribution", safeTxHash: HASH_B, expectedLinkCount: 0 }));
+    expect(distribution.step).toBe("distribution");
+  });
+
+  it("stores a transaction replaced by one that already did the operation", async () => {
+    const { safeTransactions } = getRepositories();
+    const app = await newApplication();
+    const saved = await safeTransactions.link(link(app.id, { observedStatus: "replaced_executed" }));
+    expect(saved.observedStatus).toBe("replaced_executed");
   });
 
   it("allows the same on-chain tx hash on several rows, since one transaction can execute several Safe transactions", async () => {

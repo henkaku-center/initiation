@@ -43,8 +43,14 @@ export async function observeLinkedSafeTx(
     snapshot.safeNonce = await reader.safeNonce(tx.safe);
     if (snapshot.safeNonce === null) return { ok: false, reason: "unavailable" };
     if (tx.nonce < snapshot.safeNonce) {
-      const [executed, finalizedBlock] = await Promise.all([reader.executedAtNonce(tx.safe, tx.nonce), reader.finalizedBlock()]);
+      // 置換が確定したときに、置換先などでAllowlistへ追加済みでないかを確かめるため isAllowed も読む。
+      const [executed, finalizedBlock, allowed] = await Promise.all([
+        reader.executedAtNonce(tx.safe, tx.nonce),
+        reader.finalizedBlock(),
+        input.step === "allowlist" ? reader.isAllowed(input.applicant) : null,
+      ]);
       snapshot.finalizedBlock = finalizedBlock;
+      snapshot.allowed = allowed;
       snapshot.executedAtNonce =
         executed &&
         (await Promise.all(

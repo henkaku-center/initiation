@@ -281,6 +281,21 @@ function topicAddress(topic: string | undefined): string {
 }
 
 /**
+ * レシートに、そのSafeから申請者へのトークンの送付(数量を問わない)があるか。
+ * 置換先で配布済みでないかを確かめるのに使う。二重配布を避けるため、数量や
+ * どのSafe取引が出したかは問わず、送付が1件でもあれば送付済みとみなす。
+ */
+export function receiptSendsToken(input: { receipt: SafeReceipt; token: string; from: string; to: string }): boolean {
+  return input.receipt.logs.some(
+    (log) =>
+      sameAddress(log.address, input.token) &&
+      log.topics[0] === TRANSFER_TOPIC &&
+      sameAddress(topicAddress(log.topics[1]), input.from) &&
+      sameAddress(topicAddress(log.topics[2]), input.to),
+  );
+}
+
+/**
  * 実行結果をPolygonのレシートで確かめる。空なら、完了として反映してよい。
  * `not_finalized` だけが返った場合は、確定を待って再取得すれば通る。
  * 取引の内容の一致(proposalMismatches)は別に確かめること。

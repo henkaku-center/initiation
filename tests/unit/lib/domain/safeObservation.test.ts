@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SAFE_OPERATIONS } from "@/lib/domain/safeHandoff";
-import { currentSafeLinks, observeSafeTx, type SafeTxSnapshot } from "@/lib/domain/safeObservation";
+import { currentSafeLinks, observeSafeTx, relinkBlock, type SafeTxSnapshot } from "@/lib/domain/safeObservation";
 import { toSafeServiceTx, type ExecutedSafeTx, type SafeReceipt, type SafeServiceTx } from "@/lib/domain/safeTransaction";
 
 // tests/unit/lib/domain/safeTransaction.test.ts と同じ、正式なSafeの実データ。
@@ -146,10 +146,45 @@ describe("observeSafeTx: 未実行の取引", () => {
     expect(observeSafeTx({ step: "allowlist", applicant: ALLOWLISTED, snapshot: ahead }).status).toBe("replacement_unconfirmed");
   });
 
-  it("is replaced once another transaction at the same nonce is executed and finalized", () => {
+  it("is replaced once another transaction at the same nonce is executed and finalized, and the applicant is not allowlisted", () => {
     const stale = unexecuted[0];
-    const replaced = snapshot(stale, { safeNonce: stale.nonce + 1, executedAtNonce: replacements, finalizedBlock: FAR_FUTURE });
+    const replaced = snapshot(stale, { safeNonce: stale.nonce + 1, executedAtNonce: replacements, finalizedBlock: FAR_FUTURE, allowed: false });
     expect(observeSafeTx({ step: "allowlist", applicant: ALLOWLISTED, snapshot: replaced }).status).toBe("replaced");
+  });
+
+  it("is replaced_executed when the applicant is already allowlisted after the replacement", () => {
+    const stale = unexecuted[0];
+    const replaced = snapshot(stale, { safeNonce: stale.nonce + 1, executedAtNonce: replacements, finalizedBlock: FAR_FUTURE, allowed: true });
+    expect(observeSafeTx({ step: "allowlist", applicant: ALLOWLISTED, snapshot: replaced }).status).toBe("replaced_executed");
+  });
+
+  it("keeps the replacement unconfirmed while isAllowed cannot be read", () => {
+    const stale = unexecuted[0];
+    const replaced = snapshot(stale, { safeNonce: stale.nonce + 1, executedAtNonce: replacements, finalizedBlock: FAR_FUTURE, allowed: null });
+    expect(observeSafeTx({ step: "allowlist", applicant: ALLOWLISTED, snapshot: replaced }).status).toBe("replacement_unconfirmed");
+  });
+
+  describe("distribution replaced by another transaction", () => {
+    // 50 HENKAKUの送付を含む一括実行を、同じnonceの未実行の提案の置換先とみなす。
+    const stale: SafeServiceTx = {
+      ...fiftyTx,
+      safeTxHash: `0x${"ee".repeat(32)}`,
+      isExecuted: false,
+      isSuccessful: null,
+      transactionHash: null,
+      blockNumber: null,
+    };
+    const replacedBy = (receipt: SafeReceipt | null) =>
+      snapshot(stale, { safeNonce: stale.nonce + 1, executedAtNonce: [{ tx: fiftyTx, receipt }], finalizedBlock: FAR_FUTURE });
+
+    it("is replaced_executed when the replacement sent HENKAKU to the applicant, whatever the amount", () => {
+      expect(observeSafeTx({ step: "distribution", applicant: RECIPIENT, snapshot: replacedBy(batchReceipt) }).status).toBe("replaced_executed");
+    });
+
+    it("is replaced when the replacement sent nothing to the applicant", () => {
+      const other = "0x1111111111111111111111111111111111111111";
+      expect(observeSafeTx({ step: "distribution", applicant: other, snapshot: replacedBy(batchReceipt) }).status).toBe("replaced");
+    });
   });
 
   it("is unknown when the Safe nonce could not be read", () => {
@@ -183,5 +218,68 @@ describe("currentSafeLinks", () => {
     expect(current.allowlist?.id).toBe("b");
     expect(current.distribution?.id).toBe("d");
     expect(currentSafeLinks([])).toEqual({});
+  });
+});
+
+describe("relinkBlock", () => {
+  const SAFE = SAFE_OPERATIONS.allowlistSafe;
+  const tx = (overrides: Partial<SafeServiceTx> = {}): SafeServiceTx => ({
+    safe: SAFE,
+    to: SAFE_OPERATIONS.tokenAddress,
+    value: "0",
+    data: "0x",
+    operation: 0,
+    nonce: 10,
+    safeTxHash: `0x${"aa".repeat(32)}`,
+    transactionHash: null,
+    blockNumber: null,
+    isExecuted: false,
+    isSuccessful: null,
+    confirmationsRequired: 2,
+    confirmationCount: 1,
+    ...overrides,
+  });
+  const next = tx({ nonce: 11, safeTxHash: `0x${"bb".repeat(32)}` });
+
+  it("allows the first link", () => {
+    expect(relinkBlock([], next)).toBeNull();
+  });
+
+  it.each(["failed", "replaced"] as const)("allows a new proposal once the existing one is %s", (status) => {
+    expect(relinkBlock([{ status, tx: tx() }], next)).toBeNull();
+  });
+
+  it.each([
+    ["awaiting_confirmations", "pending"],
+    ["awaiting_execution", "pending"],
+    ["awaiting_finality", "executed"],
+    ["verified", "executed"],
+    ["unverified", "executed"],
+    ["replaced_executed", "replaced_executed"],
+    ["replacement_unconfirmed", "unconfirmed"],
+    ["unknown", "unconfirmed"],
+  ] as const)("blocks another proposal while the existing one is %s", (status, block) => {
+    expect(relinkBlock([{ status, tx: tx() }], next)).toBe(block);
+  });
+
+  it("checks every existing link, not only the latest", () => {
+    expect(relinkBlock([{ status: "failed", tx: tx() }, { status: "awaiting_execution", tx: tx({ nonce: 9 }) }], next)).toBe("pending");
+  });
+
+  it("allows the transaction executed at the existing proposal's nonce, which can no longer be executed", () => {
+    const replacement = tx({ safeTxHash: `0x${"cc".repeat(32)}`, isExecuted: true, isSuccessful: true, transactionHash: `0x${"dd".repeat(32)}`, blockNumber: 1 });
+    for (const status of ["awaiting_confirmations", "replacement_unconfirmed", "replaced_executed"] as const) {
+      expect(relinkBlock([{ status, tx: tx() }], replacement)).toBeNull();
+    }
+  });
+
+  it("does not let an unexecuted proposal at the same nonce through", () => {
+    const sameNonce = tx({ safeTxHash: `0x${"cc".repeat(32)}` });
+    expect(relinkBlock([{ status: "awaiting_confirmations", tx: tx() }], sameNonce)).toBe("pending");
+  });
+
+  it("does not let a transaction executed at another nonce through", () => {
+    const executed = tx({ nonce: 12, safeTxHash: `0x${"cc".repeat(32)}`, isExecuted: true, isSuccessful: true });
+    expect(relinkBlock([{ status: "awaiting_execution", tx: tx() }], executed)).toBe("pending");
   });
 });
