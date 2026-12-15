@@ -74,6 +74,20 @@ export interface SafeTransactionRepository {
   }): Promise<SafeTransactionLink>;
   /** 指定した申請に紐付いた取引を、紐付けた時刻の新しい順で返す。 */
   listByApplications(applicationIds: string[]): Promise<SafeTransactionLink[]>;
+  /**
+   * 照合した取引 `safeTransactionId` を根拠に、工程の完了を記録する(状態更新と監査記録)。
+   * 取引がいまも工程の現在の紐付けで、照合済み・tx hashが一致することを、同じDBトランザクションで確かめる。
+   * 確かめられなければ SafeLinkChangedError、申請の状態が expectedStatus でなければ ConcurrentTransitionError を投げ、何も書き換えない。
+   */
+  confirmStep(params: {
+    applicationId: string;
+    field: SafeTransactionLink["step"];
+    toStatus: string;
+    expectedStatus: string;
+    actorAddress: Address;
+    txId: string;
+    safeTransactionId: string;
+  }): Promise<void>;
   /** 取得できた状態を記録する。取得に失敗したときは呼ばない(最後に確認できた状態と時刻を残す)。 */
   recordObservation(params: { id: string; observedStatus: SafeTxStatus; txHash: string | null }): Promise<void>;
 }
@@ -107,6 +121,14 @@ export class DuplicateApplicationError extends Error {
   constructor(message = "active application already exists") {
     super(message);
     this.name = "DuplicateApplicationError";
+  }
+}
+
+/** 完了を確定しようとした取引が、記録の時点で工程の現在の紐付けでなかった(照合中に紐付け直された等)ことを示す。 */
+export class SafeLinkChangedError extends Error {
+  constructor(message = "the verified safe transaction is no longer the step's current link") {
+    super(message);
+    this.name = "SafeLinkChangedError";
   }
 }
 

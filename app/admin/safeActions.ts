@@ -10,7 +10,13 @@ import { handoffStage } from "@/lib/domain/safeHandoff";
 import { currentSafeLinks, relinkBlock } from "@/lib/domain/safeObservation";
 import { parseSafeTxUrl, type ExecutionProblem, type SafeStep } from "@/lib/domain/safeTransaction";
 import type { Address, ApplicationWithMember } from "@/lib/domain/types";
-import { ConcurrentTransitionError, DuplicateSafeTransactionError, getRepositories, SafeLinkConflictError } from "@/lib/repositories";
+import {
+  ConcurrentTransitionError,
+  DuplicateSafeTransactionError,
+  getRepositories,
+  SafeLinkChangedError,
+  SafeLinkConflictError,
+} from "@/lib/repositories";
 import { observeLinkedSafeTx } from "@/lib/safe/observe";
 import { createSafeReader } from "@/lib/safe/reader";
 import { executionProblemLabel, proposalFieldLabel, relinkBlockMessage, safeTxStatusView, safeTxUrlErrorMessage } from "@/lib/safeTransactionLabels";
@@ -260,16 +266,25 @@ export async function confirmSafeStep(params: { applicationId: string; step: Saf
     const validation = validateTransition(application, params.step, toStatus);
     if (!validation.ok) return { ok: false, error: validation.reason };
 
-    await repositories.applications.transition({
+    // 照合している間に別の管理者が紐付け直していれば、照合した取引は現在の取引ではない。
+    // そのことの確認と状態更新・監査記録を、DBの1トランザクションで行う(紐付けと同じ申請の行のロックで直列化する)。
+    await repositories.safeTransactions.confirmStep({
       applicationId: application.id,
       field: params.step,
       toStatus,
       expectedStatus: currentStatus(application, params.step),
       actorAddress: admin,
       txId,
+      safeTransactionId: link.id,
     });
     return { ok: true };
   } catch (error) {
+    if (error instanceof SafeLinkChangedError) {
+      return {
+        ok: false,
+        error: "照合している間に、この工程の取引の紐付けが変わったため、完了にしていません。画面を再読み込みして、現在の取引の状況を確認してください",
+      };
+    }
     if (error instanceof ConcurrentTransitionError) {
       return {
         ok: false,

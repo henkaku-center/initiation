@@ -3,7 +3,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { normalizeAddress } from "@/lib/domain/address";
 import { SAFE_OPERATIONS } from "@/lib/domain/safeHandoff";
-import { DuplicateSafeTransactionError, getRepositories, SafeLinkConflictError } from "@/lib/repositories";
+import {
+  ConcurrentTransitionError,
+  DuplicateSafeTransactionError,
+  getRepositories,
+  SafeLinkChangedError,
+  SafeLinkConflictError,
+} from "@/lib/repositories";
 import { testClient, truncateAll } from "@/tests/support/repositories";
 
 const ADDR = normalizeAddress("0x1111111111111111111111111111111111111111");
@@ -169,5 +175,109 @@ describe("safeTransactions repository (local supabase)", () => {
 
   it("returns nothing without querying when given no ids", async () => {
     expect(await getRepositories().safeTransactions.listByApplications([])).toEqual([]);
+  });
+
+  describe("confirmStep: 照合した取引で工程の完了を記録する", () => {
+    const confirm = (applicationId: string, safeTransactionId: string, overrides: Record<string, unknown> = {}) => ({
+      applicationId,
+      field: "allowlist" as const,
+      toStatus: "added",
+      expectedStatus: "pending",
+      actorAddress: ADMIN,
+      txId: TX,
+      safeTransactionId,
+      ...overrides,
+    });
+
+    it("records completion and the audit event for the current link", async () => {
+      const { safeTransactions, applications } = getRepositories();
+      const app = await newApplication();
+      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
+
+      await safeTransactions.confirmStep(confirm(app.id, a.id));
+
+      const [listed] = await applications.listAll();
+      expect(listed.allowlistStatus).toBe("added");
+      const events = await applications.listEvents([app.id]);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ field: "allowlist", fromStatus: "pending", toStatus: "added", txId: TX });
+    });
+
+    // 管理者Aが取引Aを照合している間に、管理者Bが取引Bを紐付け直した場合(PR #180 のレビュー)。
+    it("does not complete from a transaction that is no longer the step's current link", async () => {
+      const { safeTransactions, applications } = getRepositories();
+      const app = await newApplication();
+      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
+      await safeTransactions.link(link(app.id, { safeTxHash: HASH_B, safeNonce: 382, expectedLinkCount: 1 }));
+
+      await expect(safeTransactions.confirmStep(confirm(app.id, a.id))).rejects.toBeInstanceOf(SafeLinkChangedError);
+
+      const [listed] = await applications.listAll();
+      expect(listed.allowlistStatus).toBe("pending");
+      expect(await applications.listEvents([app.id])).toEqual([]);
+    });
+
+    it("does not complete with a tx hash other than the one stored for the link", async () => {
+      const { safeTransactions, applications } = getRepositories();
+      const app = await newApplication();
+      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
+
+      await expect(safeTransactions.confirmStep(confirm(app.id, a.id, { txId: `0x${"d4".repeat(32)}` }))).rejects.toBeInstanceOf(
+        SafeLinkChangedError,
+      );
+      expect(await applications.listEvents([app.id])).toEqual([]);
+    });
+
+    it("does not complete from a link that is not verified", async () => {
+      const { safeTransactions, applications } = getRepositories();
+      const app = await newApplication();
+      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "awaiting_finality" }));
+
+      await expect(safeTransactions.confirmStep(confirm(app.id, a.id))).rejects.toBeInstanceOf(SafeLinkChangedError);
+      expect(await applications.listEvents([app.id])).toEqual([]);
+    });
+
+    it("does not complete from a link of another application or step", async () => {
+      const { safeTransactions } = getRepositories();
+      const app = await newApplication();
+      const other = await newApplication(OTHER_ADDR);
+      const a = await safeTransactions.link(link(other.id, { txHash: TX, observedStatus: "verified" }));
+      const d = await safeTransactions.link(link(app.id, { step: "distribution", safeTxHash: HASH_B, txHash: TX, observedStatus: "verified" }));
+
+      await expect(safeTransactions.confirmStep(confirm(app.id, a.id))).rejects.toBeInstanceOf(SafeLinkChangedError);
+      await expect(safeTransactions.confirmStep(confirm(app.id, d.id))).rejects.toBeInstanceOf(SafeLinkChangedError);
+    });
+
+    it("reports a status changed by another admin as a concurrent transition", async () => {
+      const { safeTransactions, applications } = getRepositories();
+      const app = await newApplication();
+      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
+      await safeTransactions.confirmStep(confirm(app.id, a.id));
+
+      await expect(safeTransactions.confirmStep(confirm(app.id, a.id))).rejects.toBeInstanceOf(ConcurrentTransitionError);
+      expect(await applications.listEvents([app.id])).toHaveLength(1);
+    });
+
+    it("serializes a confirmation and a relink of the same step", async () => {
+      const { safeTransactions, applications } = getRepositories();
+      const app = await newApplication();
+      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
+
+      // 同時に発行しても、申請の行のロックでどちらか一方の順に処理される。
+      // 確定が先ならAで完了が記録され、紐付けが先なら確定は断られる。どちらでも中途半端な記録は残らない。
+      const [confirmed, relinked] = await Promise.allSettled([
+        safeTransactions.confirmStep(confirm(app.id, a.id)),
+        safeTransactions.link(link(app.id, { safeTxHash: HASH_B, safeNonce: 382, expectedLinkCount: 1 })),
+      ]);
+      expect(relinked.status).toBe("fulfilled");
+      const events = await applications.listEvents([app.id]);
+      if (confirmed.status === "fulfilled") {
+        expect(events).toHaveLength(1);
+        expect(events[0].txId).toBe(TX);
+      } else {
+        expect(confirmed.reason).toBeInstanceOf(SafeLinkChangedError);
+        expect(events).toEqual([]);
+      }
+    });
   });
 });

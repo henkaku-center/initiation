@@ -9,6 +9,7 @@ import type { Address, ApplicationWithMember, SafeTransactionLink } from "@/lib/
 const {
   listAllMock,
   transitionMock,
+  confirmStepMock,
   linkMock,
   listLinksMock,
   recordObservationMock,
@@ -20,15 +21,18 @@ const {
   MockDuplicateSafeTransactionError,
   MockSafeLinkConflictError,
   MockConcurrentTransitionError,
+  MockSafeLinkChangedError,
 } = vi.hoisted(() => {
   class MockForbiddenError extends Error {}
   class MockUnauthenticatedError extends Error {}
   class MockDuplicateSafeTransactionError extends Error {}
   class MockSafeLinkConflictError extends Error {}
   class MockConcurrentTransitionError extends Error {}
+  class MockSafeLinkChangedError extends Error {}
   return {
     listAllMock: vi.fn(),
     transitionMock: vi.fn(),
+    confirmStepMock: vi.fn(),
     linkMock: vi.fn(),
     listLinksMock: vi.fn(),
     recordObservationMock: vi.fn(),
@@ -40,18 +44,25 @@ const {
     MockDuplicateSafeTransactionError,
     MockSafeLinkConflictError,
     MockConcurrentTransitionError,
+    MockSafeLinkChangedError,
   };
 });
 
 vi.mock("@/lib/repositories", () => ({
   getRepositories: () => ({
     applications: { listAll: listAllMock, transition: transitionMock },
-    safeTransactions: { link: linkMock, listByApplications: listLinksMock, recordObservation: recordObservationMock },
+    safeTransactions: {
+      link: linkMock,
+      listByApplications: listLinksMock,
+      recordObservation: recordObservationMock,
+      confirmStep: confirmStepMock,
+    },
     rateLimits: { consume: consumeMock },
   }),
   DuplicateSafeTransactionError: MockDuplicateSafeTransactionError,
   SafeLinkConflictError: MockSafeLinkConflictError,
   ConcurrentTransitionError: MockConcurrentTransitionError,
+  SafeLinkChangedError: MockSafeLinkChangedError,
 }));
 vi.mock("@/lib/auth/guards", () => ({
   requireAdmin: requireAdminMock,
@@ -119,7 +130,7 @@ const storedLink = (overrides: Partial<SafeTransactionLink> = {}): SafeTransacti
 });
 
 beforeEach(() => {
-  for (const mock of [listAllMock, transitionMock, linkMock, listLinksMock, recordObservationMock, requireAdminMock, consumeMock, observeMock]) {
+  for (const mock of [listAllMock, transitionMock, confirmStepMock, linkMock, listLinksMock, recordObservationMock, requireAdminMock, consumeMock, observeMock]) {
     mock.mockReset();
   }
   requireAdminMock.mockResolvedValue({ address: ADMIN });
@@ -524,15 +535,19 @@ describe("confirmSafeStep", () => {
 
     expect(result).toEqual({ ok: true });
     expect(observeMock).toHaveBeenCalledWith(expect.anything(), { step: "allowlist", applicant: APPLICANT, safeTxHash: SAFE_TX });
-    expect(transitionMock).toHaveBeenCalledTimes(1);
-    expect(transitionMock).toHaveBeenCalledWith({
+    expect(confirmStepMock).toHaveBeenCalledTimes(1);
+    expect(confirmStepMock).toHaveBeenCalledWith({
       applicationId: "a1",
       field: "allowlist",
       toStatus: "added",
       expectedStatus: "pending",
       actorAddress: ADMIN,
       txId: TX_HASH,
+      // 照合した取引が、記録する時点でも現在の紐付けであることをDB側で確かめる。
+      safeTransactionId: "l1",
     });
+    // 状態遷移は、紐付けの確認と同じDBトランザクションで行う(個別の transition は呼ばない)。
+    expect(transitionMock).not.toHaveBeenCalled();
     expect(recordObservationMock).toHaveBeenCalledWith({ id: "l1", observedStatus: "verified", txHash: TX_HASH });
   });
 
@@ -544,7 +559,7 @@ describe("confirmSafeStep", () => {
 
     expect(result).toEqual({ ok: true });
     expect(observeMock).toHaveBeenCalledWith(expect.anything(), { step: "distribution", applicant: APPLICANT, safeTxHash: SAFE_TX });
-    expect(transitionMock).toHaveBeenCalledWith(
+    expect(confirmStepMock).toHaveBeenCalledWith(
       expect.objectContaining({ field: "distribution", toStatus: "sent", expectedStatus: "pending", txId: TX_HASH }),
     );
   });
@@ -552,7 +567,7 @@ describe("confirmSafeStep", () => {
   it("completes a step whose earlier attempt was recorded as failed", async () => {
     listAllMock.mockResolvedValue([application({ allowlistStatus: "failed" })]);
     await confirmSafeStep(params);
-    expect(transitionMock).toHaveBeenCalledWith(expect.objectContaining({ toStatus: "added", expectedStatus: "failed" }));
+    expect(confirmStepMock).toHaveBeenCalledWith(expect.objectContaining({ toStatus: "added", expectedStatus: "failed" }));
   });
 
   it("verifies again at the moment of confirming instead of trusting the stored status", async () => {
@@ -564,7 +579,7 @@ describe("confirmSafeStep", () => {
     expect(result.ok).toBe(false);
     expect(result.error).toContain("完了にしていません");
     expect(result.error).toContain("実行結果の確定待ち");
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
     // 画面の表示は、取り直した状態へ合わせる。
     expect(recordObservationMock).toHaveBeenCalledWith({ id: "l1", observedStatus: "awaiting_finality", txHash: TX_HASH });
   });
@@ -583,7 +598,7 @@ describe("confirmSafeStep", () => {
     observeMock.mockResolvedValue({ ok: true, tx: serviceTx(), status, problems: [] });
     const result = await confirmSafeStep(params);
     expect(result.ok).toBe(false);
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
   });
 
   it("says which checks failed", async () => {
@@ -597,7 +612,7 @@ describe("confirmSafeStep", () => {
     const result = await confirmSafeStep(params);
     expect(result.ok).toBe(false);
     expect(result.error).toContain("完了にしていません");
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
     expect(recordObservationMock).not.toHaveBeenCalled();
   });
 
@@ -605,7 +620,7 @@ describe("confirmSafeStep", () => {
     observeMock.mockResolvedValue({ ok: false, reason: "mismatch", fields: ["data"] });
     const result = await confirmSafeStep(params);
     expect(result.ok).toBe(false);
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
     expect(recordObservationMock).not.toHaveBeenCalled();
   });
 
@@ -613,7 +628,7 @@ describe("confirmSafeStep", () => {
     observeMock.mockResolvedValue({ ...verified, tx: serviceTx({ isExecuted: true, isSuccessful: true }) });
     const result = await confirmSafeStep(params);
     expect(result.ok).toBe(false);
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
   });
 
   it("confirms the most recently linked transaction of that step only", async () => {
@@ -631,7 +646,7 @@ describe("confirmSafeStep", () => {
     const result = await confirmSafeStep(params);
     expect(result.ok).toBe(false);
     expect(observeMock).not.toHaveBeenCalled();
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
   });
 
   it("does nothing the second time, once the step is already recorded", async () => {
@@ -639,14 +654,14 @@ describe("confirmSafeStep", () => {
     const result = await confirmSafeStep(params);
     expect(result.ok).toBe(false);
     expect(observeMock).not.toHaveBeenCalled();
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
   });
 
   it("does not confirm a distribution before the allowlist is added", async () => {
     const result = await confirmSafeStep({ applicationId: "a1", step: "distribution" });
     expect(result.ok).toBe(false);
     expect(observeMock).not.toHaveBeenCalled();
-    expect(transitionMock).not.toHaveBeenCalled();
+    expect(confirmStepMock).not.toHaveBeenCalled();
   });
 
   it("refuses a non-admin before reading anything", async () => {
@@ -666,8 +681,28 @@ describe("confirmSafeStep", () => {
     expect(observeMock).not.toHaveBeenCalled();
   });
 
+  // 管理者Aが取引Aを照合している間に、管理者Bが取引Bを紐付け直した場合(PR #180 のレビュー)。
+  it("does not complete when the step's link changed while verifying", async () => {
+    const linkB = storedLink({ id: "l2", safeTxHash: `0x${"b2".repeat(32)}`, createdAt: "2026-12-15T00:00:00Z" });
+    observeMock.mockImplementation(async () => {
+      // 照合の最中に、別の管理者がBを紐付けた。
+      listLinksMock.mockResolvedValue([linkB, storedLink({ observedStatus: "verified", txHash: TX_HASH })]);
+      return verified;
+    });
+    confirmStepMock.mockRejectedValueOnce(new MockSafeLinkChangedError());
+
+    const result = await confirmSafeStep(params);
+
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain("紐付けが変わった");
+    // 記録を試みたのは、照合したAの取引としてだけ。
+    expect(confirmStepMock).toHaveBeenCalledTimes(1);
+    expect(confirmStepMock).toHaveBeenCalledWith(expect.objectContaining({ safeTransactionId: "l1", txId: TX_HASH }));
+    expect(transitionMock).not.toHaveBeenCalled();
+  });
+
   it("reports a concurrent update by another admin without recording twice", async () => {
-    transitionMock.mockRejectedValueOnce(new MockConcurrentTransitionError());
+    confirmStepMock.mockRejectedValueOnce(new MockConcurrentTransitionError());
     const result = await confirmSafeStep(params);
     expect(result.ok).toBe(false);
     expect(result.error).toContain("他の管理者が先に状態を更新した");
