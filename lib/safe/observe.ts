@@ -6,6 +6,7 @@ import {
   type ExecutedSafeTx,
   type ExecutionProblem,
   type ProposalField,
+  type SafeReceipt,
   type SafeServiceTx,
   type SafeStep,
 } from "@/lib/domain/safeTransaction";
@@ -16,6 +17,11 @@ export type SafeTxObservation =
   | { ok: true; tx: SafeServiceTx; status: SafeTxStatus; problems: ExecutionProblem[] }
   | { ok: false; reason: "not_found" | "unavailable" }
   | { ok: false; reason: "mismatch"; fields: ProposalField[] };
+
+function readCanonicalBlockHash(reader: SafeReader, receipt: SafeReceipt | null, finalizedBlock: bigint | null) {
+  if (receipt === null || receipt.blockHash === null || finalizedBlock === null || receipt.blockNumber > finalizedBlock) return null;
+  return reader.canonicalBlockHash(receipt.blockNumber);
+}
 
 export async function observeLinkedSafeTx(
   reader: SafeReader,
@@ -28,15 +34,20 @@ export async function observeLinkedSafeTx(
   const fields = proposalMismatches({ step: input.step, applicant: input.applicant, tx, safeTxHash: input.safeTxHash });
   if (fields.length > 0) return { ok: false, reason: "mismatch", fields };
 
-  const snapshot: SafeTxSnapshot = { tx, receipt: null, finalizedBlock: null, allowed: null, safeNonce: null, executedAtNonce: null };
+  const snapshot: SafeTxSnapshot = {
+    tx, receipt: null, finalizedBlock: null, canonicalBlockHash: null, allowed: null, safeNonce: null, executedAtNonce: null,
+  };
 
   if (tx.isExecuted) {
-    if (tx.isSuccessful === true && tx.transactionHash !== null) {
+    if (tx.isSuccessful !== null && tx.transactionHash !== null) {
       [snapshot.receipt, snapshot.finalizedBlock, snapshot.allowed] = await Promise.all([
         reader.receipt(tx.transactionHash),
         reader.finalizedBlock(),
-        input.step === "allowlist" ? reader.isAllowed(input.applicant) : null,
+        input.step === "allowlist" && tx.isSuccessful ? reader.isAllowed(input.applicant) : null,
       ]);
+      if (tx.isSuccessful === false) {
+        snapshot.canonicalBlockHash = await readCanonicalBlockHash(reader, snapshot.receipt, snapshot.finalizedBlock);
+      }
     }
   } else {
     // 未実行の取引は、Safeのnonceが分からないと「待機中」か「取消・置換を確認中」かを決められない。
@@ -55,10 +66,11 @@ export async function observeLinkedSafeTx(
         executed &&
         (await Promise.all(
           executed.map(
-            async (other): Promise<ExecutedSafeTx> => ({
-              tx: other,
-              receipt: other.transactionHash ? await reader.receipt(other.transactionHash) : null,
-            }),
+            async (other): Promise<ExecutedSafeTx> => {
+              const receipt = other.transactionHash ? await reader.receipt(other.transactionHash) : null;
+              const canonicalBlockHash = await readCanonicalBlockHash(reader, receipt, finalizedBlock);
+              return { tx: other, receipt, canonicalBlockHash };
+            },
           ),
         ));
     }

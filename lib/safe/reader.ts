@@ -1,6 +1,6 @@
 // ABOUTME: Safe Transaction ServiceとPolygonから、取引の照合に使う値を読む(Issue #137)。サーバー側からだけ呼ぶ。
 // ABOUTME: 取得の失敗は例外ではなく値で返す。呼び出し側が「取得できない」を実行失敗や未実行と取り違えないようにするため。
-import { createPublicClient, custom, getAddress, http, type EIP1193RequestFn, type PublicClient } from "viem";
+import { createPublicClient, custom, getAddress, http, numberToHex, type EIP1193RequestFn, type PublicClient } from "viem";
 import { polygon } from "viem/chains";
 import { SAFE_OPERATIONS } from "@/lib/domain/safeHandoff";
 import { toSafeServiceTx, type SafeReceipt, type SafeServiceTx } from "@/lib/domain/safeTransaction";
@@ -27,6 +27,7 @@ export type SafeReader = {
   executedAtNonce(safe: string, nonce: number): Promise<SafeServiceTx[] | null>;
   receipt(txHash: string): Promise<SafeReceipt | null>;
   finalizedBlock(): Promise<bigint | null>;
+  canonicalBlockHash(blockNumber: bigint): Promise<string | null>;
   /** Safeの現在のnonce。サービスの反映遅れに左右されないよう、Safeのコントラクトから読む。 */
   safeNonce(safe: string): Promise<number | null>;
   isAllowed(applicant: string): Promise<boolean | null>;
@@ -49,7 +50,9 @@ export function createSafeReader(options: SafeReaderOptions = {}): SafeReader {
   const apiKey = options.apiKey ?? (process.env.SAFE_API_KEY || undefined);
   const client: PublicClient = createPublicClient({
     chain: polygon,
-    transport: options.rpcRequest ? custom({ request: options.rpcRequest as EIP1193RequestFn }, { retryCount: 0 }) : http(rpcUrl()),
+    transport: options.rpcRequest
+      ? custom({ request: options.rpcRequest as EIP1193RequestFn }, { retryCount: 0 })
+      : http(rpcUrl(), { fetchOptions: { cache: "no-store" } }),
   });
 
   /** 200なら本文、404なら "not_found"、それ以外と通信の失敗は null。 */
@@ -82,8 +85,9 @@ export function createSafeReader(options: SafeReaderOptions = {}): SafeReader {
     async executedAtNonce(safe, nonce) {
       const body = await getJson(`/api/v2/safes/${getAddress(safe)}/multisig-transactions/?nonce=${nonce}&executed=true`);
       if (typeof body !== "object" || body === null) return null;
-      const results = (body as { results?: unknown }).results;
-      if (!Array.isArray(results)) return null;
+      const { results, count, next } = body as { results?: unknown; count?: unknown; next?: unknown };
+      // 一覧が途中で切れていると元の提案の実行を見落とすため、置換の根拠にしない。
+      if (!Array.isArray(results) || count !== results.length || next !== null) return null;
       const txs = results.map(toSafeServiceTx);
       // 1件でも読めない取引があれば、一覧全体を取得できなかった扱いにする。
       return txs.every((tx): tx is SafeServiceTx => tx !== null) ? txs : null;
@@ -91,10 +95,15 @@ export function createSafeReader(options: SafeReaderOptions = {}): SafeReader {
 
     async receipt(txHash) {
       try {
+        if (!SAFE_TX_HASH.test(txHash)) return null;
         const receipt = await client.getTransactionReceipt({ hash: txHash as `0x${string}` });
+        if (receipt.transactionHash.toLowerCase() !== txHash.toLowerCase() ||
+          typeof receipt.blockNumber !== "bigint" || receipt.blockNumber < BigInt(0) ||
+          (receipt.status !== "success" && receipt.status !== "reverted")) return null;
         return {
           status: receipt.status,
           blockNumber: receipt.blockNumber,
+          blockHash: typeof receipt.blockHash === "string" && SAFE_TX_HASH.test(receipt.blockHash) ? receipt.blockHash : null,
           logs: receipt.logs.map((log) => ({ address: log.address, topics: log.topics, data: log.data })),
         };
       } catch {
@@ -106,6 +115,21 @@ export function createSafeReader(options: SafeReaderOptions = {}): SafeReader {
       try {
         const block = await client.getBlock({ blockTag: "finalized" });
         return block.number;
+      } catch {
+        return null;
+      }
+    },
+
+    async canonicalBlockHash(blockNumber) {
+      try {
+        const height = numberToHex(blockNumber);
+        // 確定確認より前に始まった、同じ高さへの問い合わせを再利用しない。
+        const block = await client.request({
+          method: "eth_getBlockByNumber",
+          params: [height, false],
+        }, { dedupe: false });
+        return block && block.number === height &&
+          typeof block.hash === "string" && SAFE_TX_HASH.test(block.hash) ? block.hash : null;
       } catch {
         return null;
       }

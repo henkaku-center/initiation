@@ -25,9 +25,11 @@ const serviceTx = (raw: unknown): SafeServiceTx => {
   return tx;
 };
 type RawReceipt = { transactionHash: string; status: string; blockNumber: string; logs: SafeReceipt["logs"] };
+const BLOCK_HASH = `0x${"ab".repeat(32)}`;
 const toReceipt = (raw: RawReceipt): SafeReceipt => ({
   status: raw.status === "0x1" ? "success" : "reverted",
   blockNumber: BigInt(raw.blockNumber),
+  blockHash: BLOCK_HASH,
   logs: raw.logs,
 });
 const receipt = (name: string): SafeReceipt => toReceipt(fixture(name));
@@ -55,6 +57,7 @@ const replacements: ExecutedSafeTx[] = fixture("service-allowlist-replacements")
   .map((tx: SafeServiceTx) => ({
     tx,
     receipt: toReceipt(replacementReceipts.find((raw) => raw.transactionHash === tx.transactionHash)!),
+    canonicalBlockHash: BLOCK_HASH,
   }));
 
 describe("parseSafeTxUrl", () => {
@@ -223,8 +226,8 @@ describe("safeTxPhase", () => {
     expect(safeTxPhase(allowlistTx, at381)).toBe("executed");
   });
 
-  it("reports a failed Safe-internal execution separately", () => {
-    expect(safeTxPhase({ ...allowlistTx, isSuccessful: false }, at381)).toBe("failed");
+  it("cannot establish a failed Safe-internal execution from the service alone", () => {
+    expect(safeTxPhase({ ...allowlistTx, isSuccessful: false }, at381)).toBe("unknown");
   });
 
   it("does not guess when the service marks an execution without a result", () => {
@@ -242,7 +245,9 @@ describe("safeTxPhase", () => {
     // Allowlist用Safeに残っている未実行の取引(nonce 282・284・287)と、同じnonceで実際に実行された取引。
     const replacementOf = (tx: SafeServiceTx) => replacements.filter((other) => other.tx.nonce === tx.nonce);
     const FINALIZED = BigInt(86472877);
-    const allowlistExecuted: ExecutedSafeTx = { tx: allowlistTx, receipt: receipt("receipt-allowlist") };
+    const allowlistExecuted: ExecutedSafeTx = {
+      tx: allowlistTx, receipt: receipt("receipt-allowlist"), canonicalBlockHash: BLOCK_HASH,
+    };
 
     it("uses real pairs of an unexecuted transaction and the one executed at its nonce", () => {
       expect(unexecuted.length).toBeGreaterThan(0);
@@ -278,6 +283,7 @@ describe("safeTxPhase", () => {
       // 同じnonceに別の取引が並んでいても、元の提案の実行が見えている限り置換とは判定しない。
       const otherHash = `0x${"ab".repeat(32)}`;
       const other: ExecutedSafeTx = {
+        ...allowlistExecuted,
         tx: { ...allowlistTx, safeTxHash: otherHash },
         receipt: {
           ...allowlistExecuted.receipt!,
@@ -290,7 +296,11 @@ describe("safeTxPhase", () => {
       );
       // レシートを取得できていなくても、サービスが元の提案を実行済みと返していれば置換にしない。
       expect(
-        safeTxPhase(stale, { safeNonce: 381, executedAtNonce: [other, { tx: allowlistTx, receipt: null }], finalizedBlock: FINALIZED }),
+        safeTxPhase(stale, {
+          safeNonce: 381,
+          executedAtNonce: [other, { ...allowlistExecuted, receipt: null, canonicalBlockHash: null }],
+          finalizedBlock: FINALIZED,
+        }),
       ).toBe("replacement_unconfirmed");
     });
 
@@ -323,7 +333,7 @@ describe("safeTxPhase", () => {
       const [replacement] = replacementOf(tx);
       const real = replacement.receipt!;
       const phase = (other: SafeReceipt | null) =>
-        safeTxPhase(tx, { safeNonce: 381, executedAtNonce: [{ tx: replacement.tx, receipt: other }], finalizedBlock: FINALIZED });
+        safeTxPhase(tx, { safeNonce: 381, executedAtNonce: [{ ...replacement, receipt: other }], finalizedBlock: FINALIZED });
       const mapExecutionLog = (change: (log: SafeReceipt["logs"][number]) => SafeReceipt["logs"][number]): SafeReceipt => ({
         ...real,
         logs: real.logs.map((log) => (log.topics[0] === EXECUTION_SUCCESS_TOPIC ? change(log) : log)),
@@ -360,10 +370,15 @@ describe("safeTxPhase", () => {
         expect(
           safeTxPhase(tx, {
             safeNonce: 381,
-            executedAtNonce: [{ tx: { ...replacement.tx, isSuccessful: false }, receipt: failed }],
+            executedAtNonce: [{ ...replacement, tx: { ...replacement.tx, isSuccessful: false }, receipt: failed }],
             finalizedBlock: FINALIZED,
           }),
         ).toBe("replaced");
+      });
+
+      it("does not promote a replacement on a truncated failure event", () => {
+        const malformed = mapExecutionLog((log) => ({ ...log, topics: [EXECUTION_FAILURE_TOPIC], data: log.data.slice(0, 66) }));
+        expect(phase(malformed)).toBe("replacement_unconfirmed");
       });
     });
   });
@@ -426,6 +441,16 @@ describe("verifyExecution", () => {
       ),
     };
     expect(verifyExecution({ ...allowlistInput, receipt: forged })).toEqual(["no_execution_success"]);
+  });
+
+  it("rejects a truncated success event as nonce-consumption proof", () => {
+    const malformed = {
+      ...allowlistReceipt,
+      logs: allowlistReceipt.logs.map((log) =>
+        log.topics[0] === EXECUTION_SUCCESS_TOPIC ? { ...log, data: log.data.slice(0, 66) } : log,
+      ),
+    };
+    expect(verifyExecution({ ...allowlistInput, receipt: malformed })).toEqual(["no_execution_success"]);
   });
 
   it("rejects a reverted transaction and a receipt from another block", () => {

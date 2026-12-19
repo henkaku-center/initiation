@@ -3,7 +3,9 @@
 import type { SafeTransactionLink, SafeTxStatus } from "./types";
 import { SAFE_OPERATIONS } from "./safeHandoff";
 import {
+  isFinalizedCanonicalReceipt,
   receiptSendsToken,
+  safeFailureStatus,
   safeTxPhase,
   verifyExecution,
   type ExecutedSafeTx,
@@ -35,6 +37,8 @@ export type SafeTxSnapshot = {
   receipt: SafeReceipt | null;
   /** `finalized` のブロック番号。 */
   finalizedBlock: bigint | null;
+  /** 確定範囲に入ったことを確認した後に読んだレシートの高さのブロックハッシュ。 */
+  canonicalBlockHash: string | null;
   /** Allowlistの工程で読んだ isAllowed(申請者)。 */
   allowed: boolean | null;
   /** 未実行の取引について読んだ、Safeの現在のnonce。 */
@@ -82,7 +86,10 @@ export function observeSafeTx(input: {
     return { status: phase, problems: [] };
   }
 
-  if (tx.isSuccessful === false) return { status: "failed", problems: [] };
+  if (tx.isSuccessful === false) {
+    const status = safeFailureStatus({ ...snapshot, step: input.step, operations: input.operations });
+    return { status, problems: [] };
+  }
   if (tx.isSuccessful !== true) return { status: "unknown", problems: [] };
   if (snapshot.receipt === null) return { status: "awaiting_finality", problems: [] };
 
@@ -118,7 +125,9 @@ function replacementApplied(input: {
   const replacements = (snapshot.executedAtNonce ?? []).filter(
     ({ tx }) => tx.isExecuted && tx.nonce === snapshot.tx.nonce && tx.safeTxHash.toLowerCase() !== snapshot.tx.safeTxHash.toLowerCase(),
   );
-  if (replacements.length === 0 || replacements.some(({ receipt }) => receipt === null)) return null;
+  if (replacements.length === 0 || replacements.some(({ receipt, canonicalBlockHash }) =>
+    receipt === null || !isFinalizedCanonicalReceipt(receipt, snapshot.finalizedBlock, canonicalBlockHash),
+  )) return null;
   return replacements.some(({ receipt }) =>
     receiptSendsToken({ receipt: receipt!, token: operations.tokenAddress, from: operations.distributionSafe, to: input.applicant }),
   );
@@ -158,18 +167,23 @@ const BLOCK_BY_STATUS: Record<SafeTxStatus, RelinkBlock | null> = {
  * 紐付けてよければ null。既存の取引はすべて確かめる(最後に紐付けたものだけではない)。
  *
  * 既存の提案が失敗・置換済み(置換先で結果が出ていない)なら、新しい提案を紐付けてよい。
- * それ以外でも、`next` が既存の提案と同じSafe・同じnonceで実行済みなら、既存の提案は
+ * それ以外でも、`next` が既存の提案と同じSafe・同じnonceで実行が確定したなら、既存の提案は
  * もう実行できないため紐付けてよい(置換先の取引を紐付け直す場合)。
  */
 export function relinkBlock(
   existing: readonly { status: SafeTxStatus; tx: SafeServiceTx }[],
   next: SafeServiceTx,
+  nextStatus?: SafeTxStatus,
 ): RelinkBlock | null {
+  const finalizedExecution =
+    next.isExecuted &&
+    ((nextStatus === "verified" && next.isSuccessful === true) || (nextStatus === "failed" && next.isSuccessful === false));
   for (const { status, tx } of existing) {
     const block = BLOCK_BY_STATUS[status];
     if (block === null) continue;
     const consumesNonce =
-      next.isExecuted && !tx.isExecuted && next.nonce === tx.nonce && next.safe.toLowerCase() === tx.safe.toLowerCase();
+      finalizedExecution && !tx.isExecuted && next.nonce === tx.nonce && next.safe.toLowerCase() === tx.safe.toLowerCase() &&
+      next.safeTxHash.toLowerCase() !== tx.safeTxHash.toLowerCase();
     if (!consumesNonce) return block;
   }
   return null;
