@@ -212,31 +212,40 @@ describe("safeTransactions repository (local supabase)", () => {
       ...overrides,
     });
 
-    it("records completion and the audit event for the current link", async () => {
+    const steps = [
+      { step: "allowlist", completed: "added", safeAddress: SAFE },
+      { step: "distribution", completed: "sent", safeAddress: normalizeAddress(SAFE_OPERATIONS.distributionSafe) },
+    ] as const;
+
+    it.each(steps)("records $step completion once and rejects a later relink", async ({ step, completed, safeAddress }) => {
       const { safeTransactions, applications } = getRepositories();
       const app = await newApplication();
-      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
+      const a = await safeTransactions.link(link(app.id, { step, safeAddress, txHash: TX, observedStatus: "verified" }));
 
-      await safeTransactions.confirmStep(confirm(app.id, a.id));
+      await safeTransactions.confirmStep(confirm(app.id, a.id, { field: step, toStatus: completed }));
+      await expect(safeTransactions.link(link(app.id, { step, safeAddress, safeTxHash: HASH_B, safeNonce: 382, expectedLinkCount: 1 })))
+        .rejects.toBeInstanceOf(SafeLinkConflictError);
+      expect((await safeTransactions.listByApplications([app.id])).map((row) => row.id)).toEqual([a.id]);
 
       const [listed] = await applications.listAll();
-      expect(listed.allowlistStatus).toBe("added");
+      expect(listed[`${step}Status`]).toBe(completed);
       const events = await applications.listEvents([app.id]);
       expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({ field: "allowlist", fromStatus: "pending", toStatus: "added", txId: TX });
+      expect(events[0]).toMatchObject({ field: step, fromStatus: "pending", toStatus: completed, txId: TX });
     });
 
     // 管理者Aが取引Aを照合している間に、管理者Bが取引Bを紐付け直した場合(PR #180 のレビュー)。
-    it("does not complete from a transaction that is no longer the step's current link", async () => {
+    it.each(steps)("rejects stale $step confirmation after a relink", async ({ step, completed, safeAddress }) => {
       const { safeTransactions, applications } = getRepositories();
       const app = await newApplication();
-      const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
-      await safeTransactions.link(link(app.id, { safeTxHash: HASH_B, safeNonce: 382, expectedLinkCount: 1 }));
+      const a = await safeTransactions.link(link(app.id, { step, safeAddress, txHash: TX, observedStatus: "verified" }));
+      await safeTransactions.link(link(app.id, { step, safeAddress, safeTxHash: HASH_B, safeNonce: 382, expectedLinkCount: 1 }));
 
-      await expect(safeTransactions.confirmStep(confirm(app.id, a.id))).rejects.toBeInstanceOf(SafeLinkChangedError);
+      await expect(safeTransactions.confirmStep(confirm(app.id, a.id, { field: step, toStatus: completed })))
+        .rejects.toBeInstanceOf(SafeLinkChangedError);
 
       const [listed] = await applications.listAll();
-      expect(listed.allowlistStatus).toBe("pending");
+      expect(listed[`${step}Status`]).toBe("pending");
       expect(await applications.listEvents([app.id])).toEqual([]);
     });
 
@@ -287,18 +296,25 @@ describe("safeTransactions repository (local supabase)", () => {
       const a = await safeTransactions.link(link(app.id, { txHash: TX, observedStatus: "verified" }));
 
       // 同時に発行しても、申請の行のロックでどちらか一方の順に処理される。
-      // 確定が先ならAで完了が記録され、紐付けが先なら確定は断られる。どちらでも中途半端な記録は残らない。
+      // 確定が先なら紐付けが断られ、紐付けが先なら古い取引での確定が断られる。
       const [confirmed, relinked] = await Promise.allSettled([
         safeTransactions.confirmStep(confirm(app.id, a.id)),
         safeTransactions.link(link(app.id, { safeTxHash: HASH_B, safeNonce: 382, expectedLinkCount: 1 })),
       ]);
-      expect(relinked.status).toBe("fulfilled");
       const events = await applications.listEvents([app.id]);
+      const [listed] = await applications.listAll();
+      const links = await safeTransactions.listByApplications([app.id]);
       if (confirmed.status === "fulfilled") {
+        expect(relinked).toMatchObject({ status: "rejected", reason: expect.any(SafeLinkConflictError) });
+        expect(listed.allowlistStatus).toBe("added");
+        expect(links.map((row) => row.id)).toEqual([a.id]);
         expect(events).toHaveLength(1);
         expect(events[0].txId).toBe(TX);
       } else {
         expect(confirmed.reason).toBeInstanceOf(SafeLinkChangedError);
+        expect(relinked).toMatchObject({ status: "fulfilled", value: { safeTxHash: HASH_B } });
+        expect(listed.allowlistStatus).toBe("pending");
+        expect(links.map((row) => row.safeTxHash).sort()).toEqual([HASH_A, HASH_B]);
         expect(events).toEqual([]);
       }
     });
