@@ -49,6 +49,17 @@ export const rateLimitRules = {
     windowSeconds: HOUR,
     label: "申請の状態更新",
   },
+  /**
+   * Safeの取引の紐付けと状況の再取得。1回で Safe Transaction Service とPolygonのRPCを
+   * 数回ずつ呼ぶため、状態更新とは別に数える。1件の工程で紐付け1回と再取得数回を想定し、
+   * 30件をまとめて捌いても届かない水準にしている。
+   */
+  safeTransactionLookup: {
+    bucket: "safe_transaction_lookup",
+    limit: 240,
+    windowSeconds: HOUR,
+    label: "Safeの状況の取得",
+  },
 } as const satisfies Record<string, RateLimitRule>;
 
 /**

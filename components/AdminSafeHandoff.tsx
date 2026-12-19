@@ -2,37 +2,13 @@
 // ABOUTME: アプリはSafeの提案登録・署名・実行を行わない。値を渡し、済んだ工程のSafeは出さない。
 "use client";
 
-import { useState } from "react";
 import { getAddress } from "viem";
 import { handoffStage, SAFE_OPERATIONS, safeHomeUrl } from "@/lib/domain/safeHandoff";
-import type { ApplicationWithMember } from "@/lib/domain/types";
+import { AdminSafeTransaction } from "@/components/AdminSafeTransaction";
+import { NEW_PROPOSAL_STATUSES } from "@/lib/domain/safeObservation";
+import { CopyButton } from "@/components/CopyButton";
+import type { ApplicationWithMember, SafeTransactionLink } from "@/lib/domain/types";
 import { buttonStyles } from "@/lib/ui";
-
-function CopyButton({ label, value }: { label: string; value: string }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setState("copied");
-    } catch {
-      // 権限やブラウザの制約でコピーできない場合は、表示している値を手で選択してもらう。
-      setState("failed");
-    }
-  }
-
-  return (
-    <span className="inline-flex items-center gap-2">
-      <button className={buttonStyles.quiet} type="button" onClick={copy}>
-        {label}
-      </button>
-      <span className="text-xs text-muted" role="status">
-        {state === "copied" && "コピーしました"}
-        {state === "failed" && "コピーできませんでした。値を選択してコピーしてください"}
-      </span>
-    </span>
-  );
-}
 
 function HandoffValue({ name, value, copyLabel, mono = true }: { name: string; value: string; copyLabel: string; mono?: boolean }) {
   return (
@@ -58,13 +34,29 @@ function SafeLink({ safeAddress, label }: { safeAddress: string; label: string }
 
 const stepList = "list-decimal space-y-1 pl-5 leading-6 text-foreground";
 
-export function AdminSafeHandoff({ application }: { application: ApplicationWithMember }) {
+export function AdminSafeHandoff({
+  application,
+  safeLinks = {},
+}: {
+  application: ApplicationWithMember;
+  /** 工程ごとの現在の取引(その工程で最後に紐付けたもの)。 */
+  safeLinks?: Partial<Record<SafeTransactionLink["step"], SafeTransactionLink>>;
+}) {
   const stage = handoffStage(application);
   if (!stage) return null;
 
   // コピーする値はチェックサム付きにして、貼り付け先で桁の欠落や取り違えに気づけるようにする。
   const applicant = getAddress(application.walletAddress);
   const allowlistDone = stage !== "allowlist";
+  // 提案済みの工程では、新しい提案の作成手順を出さない(二重の提案を防ぐ)。
+  // 紐付けた提案が失敗した、または置換されて結果が出ていない場合だけ、作成手順を出し直す。
+  const link = stage === "allowlist" || stage === "distribution" ? safeLinks[stage] : undefined;
+  const canPropose = !link || NEW_PROPOSAL_STATUSES.includes(link.observedStatus);
+  const proposedNote = (
+    <p className="leading-6 text-foreground">
+      この工程の提案は作成済みです。二重に実行されるのを防ぐため、新しい提案は作成しないでください。紐付けた取引の状況と次の操作は、下の欄で確認してください。署名の前に、提案の内容が上の値と一致することを二者で確認してください。
+    </p>
+  );
 
   return (
     <section className="mb-4 space-y-3 rounded-xl border border-border bg-surface-hover p-4 text-sm" aria-label="Safeでの処理">
@@ -84,26 +76,33 @@ export function AdminSafeHandoff({ application }: { application: ApplicationWith
 
       {stage === "allowlist" && (
         <>
-          <SafeLink safeAddress={SAFE_OPERATIONS.allowlistSafe} label="Allowlist用Safeを開く" />
+          {canPropose && <SafeLink safeAddress={SAFE_OPERATIONS.allowlistSafe} label="Allowlist用Safeを開く" />}
           <dl className="space-y-1">
             <HandoffValue name="コントラクト" value={SAFE_OPERATIONS.tokenAddress} copyLabel="コントラクトをコピー" />
             <HandoffValue name="申請者アドレス" value={applicant} copyLabel="申請者アドレスをコピー" />
           </dl>
-          <ol className={stepList}>
-            <li>上のボタンでSafeを開き、ネットワークがPolygonであることを確認する。</li>
-            <li>Apps から Transaction Builder を開き、コントラクトのアドレスを貼り付ける。</li>
-            <li>
-              メソッドに <code className="font-mono text-xs">{SAFE_OPERATIONS.allowlistMethod}</code> を選び、<code className="font-mono text-xs">user</code> に申請者アドレスを貼り付ける。
-            </li>
-            <li>コントラクトと申請者アドレスが上の値と全桁一致することを二者で確認してから、提案を作成し、Safeで署名・実行する。</li>
-            <li>実行の成功を確認したら、下の欄にtx hashを入力して「Allowlist 追加済みにする」を選ぶ。</li>
-          </ol>
+          {canPropose ? (
+            <ol className={stepList}>
+              <li>上のボタンでSafeを開き、ネットワークがPolygonであることを確認する。</li>
+              <li>Apps から Transaction Builder を開き、コントラクトのアドレスを貼り付ける。</li>
+              <li>
+                メソッドに <code className="font-mono text-xs">{SAFE_OPERATIONS.allowlistMethod}</code> を選び、<code className="font-mono text-xs">user</code> に申請者アドレスを貼り付ける。
+              </li>
+              <li>コントラクトと申請者アドレスが上の値と全桁一致することを二者で確認してから、提案を作成する。</li>
+              <li>作成した取引の詳細をSafeで開き、そのURLを下の「追加結果を確認」に貼り付けて紐付ける。</li>
+              <li>Safeで署名・実行し、「状況を再取得する」で結果を確認する。</li>
+              <li>照合済みになったら、表示されたtx hashを下の欄に入力して「Allowlist 追加済みにする」を選ぶ。</li>
+            </ol>
+          ) : (
+            proposedNote
+          )}
+          <AdminSafeTransaction application={application} step="allowlist" link={safeLinks.allowlist} />
         </>
       )}
 
       {stage === "distribution" && (
         <>
-          <SafeLink safeAddress={SAFE_OPERATIONS.distributionSafe} label="配布用Safeを開く" />
+          {canPropose && <SafeLink safeAddress={SAFE_OPERATIONS.distributionSafe} label="配布用Safeを開く" />}
           <dl className="space-y-1">
             <HandoffValue name="送付先" value={applicant} copyLabel="送付先をコピー" />
             <HandoffValue name="トークン" value={SAFE_OPERATIONS.tokenAddress} copyLabel="トークンをコピー" />
@@ -114,13 +113,20 @@ export function AdminSafeHandoff({ application }: { application: ApplicationWith
               mono={false}
             />
           </dl>
-          <ol className={stepList}>
-            <li>上のボタンでSafeを開き、ネットワークがPolygonであることを確認する。</li>
-            <li>Send tokens で HENKAKU を選ぶ。同名の別トークンではなく、上のトークンのアドレスと一致するものを選ぶ。</li>
-            <li>宛先に送付先を貼り付け、数量に {SAFE_OPERATIONS.distributionAmount} を入力する（{SAFE_OPERATIONS.distributionAmount} HENKAKU。weiの桁数にしない）。</li>
-            <li>送付先・トークン・数量が上の値と一致し、この申請へ送付済みでないことを二者で確認してから、提案を作成し、Safeで署名・実行する。</li>
-            <li>実行の成功と送付先・数量を確認したら、下の欄にtx hashを入力して「配布済みにする」を選ぶ。</li>
-          </ol>
+          {canPropose ? (
+            <ol className={stepList}>
+              <li>上のボタンでSafeを開き、ネットワークがPolygonであることを確認する。</li>
+              <li>Send tokens で HENKAKU を選ぶ。同名の別トークンではなく、上のトークンのアドレスと一致するものを選ぶ。</li>
+              <li>宛先に送付先を貼り付け、数量に {SAFE_OPERATIONS.distributionAmount} を入力する（{SAFE_OPERATIONS.distributionAmount} HENKAKU。weiの桁数にしない）。</li>
+              <li>送付先・トークン・数量が上の値と一致し、この申請へ送付済みでないことを二者で確認してから、提案を作成する。</li>
+              <li>作成した取引の詳細をSafeで開き、そのURLを下の「配布結果を確認」に貼り付けて紐付ける。</li>
+              <li>Safeで署名・実行し、「状況を再取得する」で結果を確認する。</li>
+              <li>照合済みになったら、表示されたtx hashを下の欄に入力して「配布済みにする」を選ぶ。</li>
+            </ol>
+          ) : (
+            proposedNote
+          )}
+          <AdminSafeTransaction application={application} step="distribution" link={safeLinks.distribution} />
         </>
       )}
 

@@ -9,6 +9,8 @@ import type {
   Checkin,
   Member,
   ProgressEntry,
+  SafeTransactionLink,
+  SafeTxStatus,
   StatusField,
 } from "@/lib/domain/types";
 
@@ -51,6 +53,31 @@ export interface ApplicationRepository {
   }): Promise<void>;
 }
 
+/** 申請の工程に紐付けたSafeの取引(Issue #137)。ここへの書き込みは申請の状態を変えない。 */
+export interface SafeTransactionRepository {
+  /**
+   * 取引を工程へ紐付ける。再試行と置換は行を追加し、既存の行は書き換えない。
+   * 同じ提案ID(safeTxHash)がすでに紐付いている場合は DuplicateSafeTransactionError を投げる。
+   * その工程に紐付いた行の数が expectedLinkCount と異なる場合(確かめた後に別の紐付けがあった場合)は、
+   * 保存せずに SafeLinkConflictError を投げる。
+   */
+  link(params: {
+    applicationId: string;
+    step: SafeTransactionLink["step"];
+    safeAddress: string;
+    safeTxHash: string;
+    safeNonce: number;
+    txHash: string | null;
+    observedStatus: SafeTxStatus;
+    linkedBy: Address;
+    expectedLinkCount: number;
+  }): Promise<SafeTransactionLink>;
+  /** 指定した申請に紐付いた取引を、紐付けた時刻の新しい順で返す。 */
+  listByApplications(applicationIds: string[]): Promise<SafeTransactionLink[]>;
+  /** 取得できた状態を記録する。取得に失敗したときは呼ばない(最後に確認できた状態と時刻を残す)。 */
+  recordObservation(params: { id: string; observedStatus: SafeTxStatus; txHash: string | null }): Promise<void>;
+}
+
 export interface CheckinRepository {
   checkinToday(memberId: string): Promise<{ created: boolean; checkin: Checkin }>;
   /** その日の行の一言を上書きする。本人の行だけを対象にするため memberId も絞り込む。 */
@@ -83,6 +110,22 @@ export class DuplicateApplicationError extends Error {
   }
 }
 
+/** 紐付けを確かめた後、保存するまでの間に、同じ申請・工程へ別の取引が紐付けられたことを示す。 */
+export class SafeLinkConflictError extends Error {
+  constructor(message = "another safe transaction was linked to the step") {
+    super(message);
+    this.name = "SafeLinkConflictError";
+  }
+}
+
+/** その提案ID(safeTxHash)が、すでにいずれかの申請・工程に紐付いていることを示す。 */
+export class DuplicateSafeTransactionError extends Error {
+  constructor(message = "safe transaction is already linked") {
+    super(message);
+    this.name = "DuplicateSafeTransactionError";
+  }
+}
+
 /** 検証時のステータスから変わっていたため、遷移を適用しなかったことを示す。 */
 export class ConcurrentTransitionError extends Error {
   constructor(message = "application status changed since validation") {
@@ -95,6 +138,7 @@ export type Repositories = {
   members: MemberRepository;
   progress: ProgressRepository;
   applications: ApplicationRepository;
+  safeTransactions: SafeTransactionRepository;
   checkins: CheckinRepository;
   rateLimits: RateLimitRepository;
   health: HealthRepository;

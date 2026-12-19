@@ -8,6 +8,8 @@ import {
   latestReasonsByApplication,
   latestTxIdsByApplication,
 } from "@/lib/domain/applicationEvents";
+import { currentSafeLinks } from "@/lib/domain/safeObservation";
+import type { SafeTransactionLink } from "@/lib/domain/types";
 import { getRepositories } from "@/lib/repositories";
 import { notFound } from "next/navigation";
 
@@ -29,6 +31,12 @@ export default async function AdminPage() {
   const reasons = latestReasonsByApplication(events);
   const txIds = latestTxIdsByApplication(events);
   const history = eventsByApplication(events);
+  // Safeの取引は保存済みの最後の状態だけを出す。一覧の表示では外部(SafeのサービスやRPC)を呼ばない。
+  const safeTransactions = await repositories.safeTransactions.listByApplications(applications.map((item) => item.id));
+  const safeLinksByApplication = new Map<string, SafeTransactionLink[]>();
+  for (const link of safeTransactions) {
+    safeLinksByApplication.set(link.applicationId, [...(safeLinksByApplication.get(link.applicationId) ?? []), link]);
+  }
 
   return (
     <MemberBoundary address={address}>
@@ -77,6 +85,7 @@ export default async function AdminPage() {
                   reasons={reasons.get(application.id)}
                   txIds={txIds.get(application.id)}
                   events={history.get(application.id)}
+                  safeLinks={currentSafeLinks(safeLinksByApplication.get(application.id) ?? [])}
                 />
               ))}
             </tbody>
