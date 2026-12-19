@@ -51,8 +51,8 @@ grant all on table application_safe_transactions to service_role;
 -- 工程へ取引を紐付ける。アプリは、その工程に紐付いた既存の取引がどれも二度と実行されず
 -- 結果も出ていないことを外部から確かめてから呼ぶ(二重の提案を防ぐ。lib/domain/safeObservation.ts の relinkBlock)。
 -- 確かめた後に別の管理者が紐付けていた場合に備え、確かめた時点の件数(p_expected_count)と
--- 現在の件数が異なれば保存せずに NULL を返す。行は削除しないため、件数が変われば別の紐付けがあったことになる。
--- 同じ申請への同時の呼び出しは、申請の行のロックで1つずつ処理する。
+-- 現在の件数が異なれば保存せずに0行を返す。行は削除しないため、件数が変われば別の紐付けがあったことになる。
+-- 申請の行をロックして工程の状態も確認し、すでに完了していれば同じく0行を返す。
 create function public.link_application_safe_transaction(
   p_application_id uuid,
   p_step text,
@@ -68,9 +68,19 @@ language plpgsql
 set search_path = public, pg_temp
 as $$
 declare
+  v_step_completed boolean;
   v_count integer;
 begin
-  perform 1 from public.applications where id = p_application_id for update;
+  select (p_step = 'allowlist' and allowlist_status = 'added')
+      or (p_step = 'distribution' and distribution_status = 'sent')
+  into v_step_completed
+  from public.applications
+  where id = p_application_id
+  for update;
+
+  if v_step_completed then
+    return;
+  end if;
 
   select count(*) into v_count
   from public.application_safe_transactions

@@ -187,13 +187,12 @@ export type SafeTxPhase =
   | "awaiting_confirmations"
   | "awaiting_execution"
   | "executed"
-  | "failed"
   | "replacement_unconfirmed"
   | "replaced"
   | "unknown";
 
 /** サービスが実行済みと返した取引と、その `transactionHash` のレシート。レシートを取得できなければ null。 */
-export type ExecutedSafeTx = { tx: SafeServiceTx; receipt: SafeReceipt | null };
+export type ExecutedSafeTx = { tx: SafeServiceTx; receipt: SafeReceipt | null; canonicalBlockHash: string | null };
 
 /** Safeのnonceと、取消・置換を確定させるための根拠。 */
 export type SafeNonceEvidence = {
@@ -217,9 +216,7 @@ export type SafeNonceEvidence = {
  */
 export function safeTxPhase(tx: SafeServiceTx, evidence: SafeNonceEvidence): SafeTxPhase {
   if (tx.isExecuted) {
-    if (tx.isSuccessful === true) return "executed";
-    if (tx.isSuccessful === false) return "failed";
-    return "unknown";
+    return tx.isSuccessful === true ? "executed" : "unknown";
   }
   if (tx.nonce >= evidence.safeNonce) {
     return tx.confirmationCount >= tx.confirmationsRequired ? "awaiting_execution" : "awaiting_confirmations";
@@ -233,22 +230,21 @@ export function safeTxPhase(tx: SafeServiceTx, evidence: SafeNonceEvidence): Saf
 
   const { finalizedBlock } = evidence;
   const replacedByFinalized = executed.some(
-    ({ tx: other, receipt }) =>
+    ({ tx: other, receipt, canonicalBlockHash }) =>
       other.transactionHash !== null &&
       other.blockNumber !== null &&
       receipt !== null &&
+      isFinalizedCanonicalReceipt(receipt, finalizedBlock, canonicalBlockHash) &&
       receipt.status === "success" &&
       receipt.blockNumber === BigInt(other.blockNumber) &&
       // Safe内部で失敗していても nonce は消費されるため、成功・失敗のどちらのイベントでもよい。
-      receipt.logs.some((log) => isSafeExecutionLog(log, tx.safe) && sameHash(executionEventHash(log), other.safeTxHash)) &&
-      finalizedBlock !== null &&
-      receipt.blockNumber <= finalizedBlock,
+      executionResultFor(receipt, other, tx.safe) !== null,
   );
   return replacedByFinalized ? "replaced" : "replacement_unconfirmed";
 }
 
 export type SafeReceiptLog = { address: string; topics: readonly string[]; data: string };
-export type SafeReceipt = { status: "success" | "reverted"; blockNumber: bigint; logs: readonly SafeReceiptLog[] };
+export type SafeReceipt = { status: "success" | "reverted"; blockNumber: bigint; blockHash: string | null; logs: readonly SafeReceiptLog[] };
 
 export type ExecutionProblem =
   | "not_executed"
@@ -268,12 +264,55 @@ function sameHash(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+/** canonicalBlockHash は確定範囲に入った後に、その高さから取得したハッシュ。 */
+export function isFinalizedCanonicalReceipt(
+  receipt: SafeReceipt,
+  finalizedBlock: bigint | null,
+  canonicalBlockHash: string | null,
+): boolean {
+  return finalizedBlock !== null && receipt.blockNumber <= finalizedBlock &&
+    typeof receipt.blockHash === "string" && typeof canonicalBlockHash === "string" && sameHash(receipt.blockHash, canonicalBlockHash);
+}
+
 /** そのSafeが出した、Safe取引の実行結果(成功・失敗)のイベントか。 */
 function isSafeExecutionLog(log: SafeReceiptLog, safe: string): boolean {
   return (
     sameAddress(log.address, safe) &&
     (log.topics[0] === EXECUTION_SUCCESS_TOPIC || log.topics[0] === EXECUTION_FAILURE_TOPIC)
   );
+}
+
+/** Safe 1.3.0 の非 indexed 形式、または後続版の indexed 形式の実行結果。 */
+function executionResultFor(receipt: SafeReceipt, tx: SafeServiceTx, safe: string): { topic: string; index: number } | null {
+  let result: { topic: string; index: number } | null = null;
+  for (const [index, log] of receipt.logs.entries()) {
+    if (!isSafeExecutionLog(log, safe)) continue;
+    const valid = log.topics.length === 1
+      ? /^0x[0-9a-f]{128}$/i.test(log.data)
+      : log.topics.length === 2 && HASH.test(log.topics[1]) && HASH.test(log.data);
+    if (!valid || !sameHash(executionEventHash(log), tx.safeTxHash)) continue;
+    if (result !== null) return null;
+    result = { topic: log.topics[0], index };
+  }
+  return result;
+}
+
+/** 外側の revert は Safe の提案の失敗ではない(nonce も消費されない)。 */
+export function safeFailureStatus(input: {
+  step: SafeStep;
+  tx: SafeServiceTx;
+  receipt: SafeReceipt | null;
+  finalizedBlock: bigint | null;
+  canonicalBlockHash: string | null;
+  operations?: SafeOperations;
+}): "failed" | "awaiting_finality" | "unverified" {
+  const { tx, receipt, finalizedBlock, canonicalBlockHash } = input;
+  if (!tx.isExecuted || tx.isSuccessful !== false) return "unverified";
+  if (tx.transactionHash === null || tx.blockNumber === null || receipt === null) return "awaiting_finality";
+  const safe = stepSafe(input.step, input.operations ?? SAFE_OPERATIONS);
+  if (receipt.status !== "success" || receipt.blockNumber !== BigInt(tx.blockNumber) ||
+    executionResultFor(receipt, tx, safe)?.topic !== EXECUTION_FAILURE_TOPIC) return "unverified";
+  return isFinalizedCanonicalReceipt(receipt, finalizedBlock, canonicalBlockHash) ? "failed" : "awaiting_finality";
 }
 
 function topicAddress(topic: string | undefined): string {
@@ -322,17 +361,13 @@ export function verifyExecution(input: {
   // 外側のトランザクションが成功していてもSafe内部の処理は失敗しうるため、
   // このSafeが、この提案IDについて出した ExecutionSuccess を探す。
   const safe = stepSafe(input.step, operations);
-  const successIndex = receipt.logs.findIndex(
-    (log) =>
-      isSafeExecutionLog(log, safe) &&
-      log.topics[0] === EXECUTION_SUCCESS_TOPIC &&
-      sameHash(executionEventHash(log), tx.safeTxHash),
-  );
-  if (successIndex < 0) {
+  const result = executionResultFor(receipt, tx, safe);
+  if (result?.topic !== EXECUTION_SUCCESS_TOPIC) {
     problems.push("no_execution_success");
   } else if (input.step === "distribution") {
     // 1つのトランザクションで複数のSafe取引が実行されることがある。この提案が出した
     // Transfer だけを数えるため、直前のSafe取引の実行結果より後のログに限る。
+    const successIndex = result.index;
     let start = successIndex - 1;
     while (start >= 0 && !isSafeExecutionLog(receipt.logs[start], safe)) start -= 1;
     const amount = distributionAmount(operations);

@@ -114,6 +114,29 @@ describe("safeTransactions repository (local supabase)", () => {
     expect((await safeTransactions.listByApplications([app.id])).map((row) => row.id)).toEqual([first.id]);
   });
 
+  it.each([
+    { step: "allowlist", completed: "added", otherStep: "distribution" },
+    { step: "distribution", completed: "sent", otherStep: "allowlist" },
+  ] as const)(
+    "refuses to link a completed $step step without blocking the other step",
+    async ({ step, completed, otherStep }) => {
+      const { safeTransactions, applications } = getRepositories();
+      const app = await newApplication();
+      await applications.transition({
+        applicationId: app.id,
+        field: step,
+        toStatus: completed,
+        expectedStatus: "pending",
+        actorAddress: ADMIN,
+        txId: TX,
+      });
+
+      await expect(safeTransactions.link(link(app.id, { step }))).rejects.toBeInstanceOf(SafeLinkConflictError);
+      const allowed = await safeTransactions.link(link(app.id, { step: otherStep, safeTxHash: HASH_B }));
+      expect(await safeTransactions.listByApplications([app.id])).toEqual([allowed]);
+    },
+  );
+
   it("counts the links of each step separately", async () => {
     const { safeTransactions } = getRepositories();
     const app = await newApplication();

@@ -84,6 +84,12 @@ describe("createSafeReader: Safe Transaction Service", () => {
     const empty = createSafeReader({ fetch: async () => json({ count: 0, next: null, results: [] }), rpcRequest: neverRpc });
     expect(await empty.executedAtNonce(SAFE_OPERATIONS.allowlistSafe, 287)).toEqual([]);
   });
+
+  it("does not present an incomplete same-nonce page as complete evidence", async () => {
+    const results = [fixture("service-allowlist-replacements")[0]];
+    const reader = createSafeReader({ fetch: async () => json({ count: 2, next: "next-page", results }), rpcRequest: neverRpc });
+    expect(await reader.executedAtNonce(SAFE_OPERATIONS.allowlistSafe, 287)).toBeNull();
+  });
 });
 
 describe("createSafeReader: Polygon", () => {
@@ -116,6 +122,12 @@ describe("createSafeReader: Polygon", () => {
     expect(receipt?.logs[0].address.toLowerCase()).toBe(raw.logs[0].address);
     expect(receipt?.logs[0].topics).toEqual(raw.logs[0].topics);
     expect(receipt?.logs[0].data).toBe(raw.logs[0].data);
+  });
+
+  it("rejects an RPC receipt for a different transaction hash", async () => {
+    const raw = fixture("receipt-allowlist");
+    const { safeReader } = reader(() => ({ ...raw, transactionHash: `0x${"ab".repeat(32)}` }));
+    expect(await safeReader.receipt(raw.transactionHash)).toBeNull();
   });
 
   it("returns null when the receipt is missing or the RPC fails", async () => {

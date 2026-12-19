@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SAFE_OPERATIONS } from "@/lib/domain/safeHandoff";
 import { currentSafeLinks, observeSafeTx, relinkBlock, type SafeTxSnapshot } from "@/lib/domain/safeObservation";
-import { toSafeServiceTx, type ExecutedSafeTx, type SafeReceipt, type SafeServiceTx } from "@/lib/domain/safeTransaction";
+import { EXECUTION_FAILURE_TOPIC, EXECUTION_SUCCESS_TOPIC, toSafeServiceTx, type ExecutedSafeTx, type SafeReceipt, type SafeServiceTx } from "@/lib/domain/safeTransaction";
 
 // tests/unit/lib/domain/safeTransaction.test.ts と同じ、正式なSafeの実データ。
 const fixture = (name: string) => JSON.parse(readFileSync(`tests/support/fixtures/safe/${name}.json`, "utf8"));
@@ -14,9 +14,11 @@ const serviceTx = (raw: unknown): SafeServiceTx => {
   return tx;
 };
 type RawReceipt = { transactionHash: string; status: string; blockNumber: string; logs: SafeReceipt["logs"] };
+const BLOCK_HASH = `0x${"ab".repeat(32)}`;
 const toReceipt = (raw: RawReceipt): SafeReceipt => ({
   status: raw.status === "0x1" ? "success" : "reverted",
   blockNumber: BigInt(raw.blockNumber),
+  blockHash: BLOCK_HASH,
   logs: raw.logs,
 });
 
@@ -33,12 +35,14 @@ const replacementReceipts: RawReceipt[] = fixture("receipts-allowlist-replacemen
 const replacements: ExecutedSafeTx[] = (fixture("service-allowlist-replacements") as unknown[]).map(serviceTx).map((tx) => ({
   tx,
   receipt: toReceipt(replacementReceipts.find((raw) => raw.transactionHash === tx.transactionHash)!),
+  canonicalBlockHash: BLOCK_HASH,
 }));
 
 const snapshot = (tx: SafeServiceTx, overrides: Partial<SafeTxSnapshot> = {}): SafeTxSnapshot => ({
   tx,
   receipt: null,
   finalizedBlock: null,
+  canonicalBlockHash: null,
   allowed: null,
   safeNonce: null,
   executedAtNonce: null,
@@ -113,9 +117,54 @@ describe("observeSafeTx: 実行済みの取引", () => {
     expect(result).toEqual({ status: "unverified", problems: ["transfer_missing"] });
   });
 
-  it("reports a failed Safe execution as failed", () => {
-    const failed = executed({ tx: { ...allowlistTx, isSuccessful: false } });
-    expect(observeSafeTx({ step: "allowlist", applicant: ALLOWLISTED, snapshot: failed }).status).toBe("failed");
+  const failedTx = { ...allowlistTx, isSuccessful: false };
+  const failedReceipt: SafeReceipt = {
+    ...allowlistReceipt,
+    logs: allowlistReceipt.logs.filter((log) => log.topics[0] === EXECUTION_SUCCESS_TOPIC).map(
+      (log) => ({ ...log, topics: [EXECUTION_FAILURE_TOPIC, ...log.topics.slice(1)] }),
+    ),
+  };
+  const observeFailure = (overrides: Partial<SafeTxSnapshot> = {}) => observeSafeTx({
+    step: "allowlist", applicant: ALLOWLISTED,
+    snapshot: executed({
+      tx: failedTx, receipt: failedReceipt, finalizedBlock: failedReceipt.blockNumber,
+      canonicalBlockHash: BLOCK_HASH, allowed: null, ...overrides,
+    }),
+  });
+
+  it("permits retry on a finalized matching Safe failure even without an isAllowed read", () => {
+    const { status } = observeFailure();
+    expect(status).toBe("failed");
+    expect(relinkBlock([{ tx: failedTx, status }], { ...failedTx, nonce: failedTx.nonce + 1 })).toBeNull();
+  });
+
+  it.each([
+    ["missing receipt", { receipt: null }],
+    ["missing outer hash", { tx: { ...failedTx, transactionHash: null } }],
+    ["missing service block", { tx: { ...failedTx, blockNumber: null } }],
+    ["missing finalized head", { finalizedBlock: null }],
+    ["missing canonical block hash", { canonicalBlockHash: null }],
+    ["noncanonical receipt block hash", { canonicalBlockHash: `0x${"cd".repeat(32)}` }],
+    ["missing receipt block hash", { receipt: { ...failedReceipt, blockHash: null } }],
+    ["unfinalized receipt", { finalizedBlock: failedReceipt.blockNumber - BigInt(1) }],
+  ] satisfies [string, Partial<SafeTxSnapshot>][])("waits for failure proof with %s", (_label, overrides) => {
+    const { status } = observeFailure(overrides);
+    expect(status).toBe("awaiting_finality");
+    expect(relinkBlock([{ tx: failedTx, status }], { ...failedTx, nonce: failedTx.nonce + 1 })).toBe("executed");
+  });
+
+  it.each([
+    ["reverted outer transaction", { ...failedReceipt, status: "reverted" }],
+    ["different block", { ...failedReceipt, blockNumber: failedReceipt.blockNumber - BigInt(1) }],
+    ["success rather than failure event", allowlistReceipt],
+    ["wrong Safe", { ...failedReceipt, logs: failedReceipt.logs.map((log) => ({ ...log, address: SAFE_OPERATIONS.distributionSafe })) }],
+    ["wrong Safe transaction hash", { ...failedReceipt, logs: failedReceipt.logs.map((log) => ({ ...log, data: `0x${"a".repeat(128)}` })) }],
+    ["truncated event data", { ...failedReceipt, logs: failedReceipt.logs.map((log) => ({ ...log, data: log.data.slice(0, 66) })) }],
+    ["conflicting execution events", { ...failedReceipt, logs: [...failedReceipt.logs, ...allowlistReceipt.logs] }],
+  ] satisfies [string, SafeReceipt][])("rejects failure proof from %s", (_label, receipt) => {
+    const { status } = observeFailure({ receipt });
+    expect(status).toBe("unverified");
+    expect(relinkBlock([{ tx: failedTx, status }], { ...failedTx, nonce: failedTx.nonce + 1 })).toBe("executed");
   });
 
   it("is unknown when the service reports execution without a result", () => {
@@ -175,7 +224,11 @@ describe("observeSafeTx: 未実行の取引", () => {
       blockNumber: null,
     };
     const replacedBy = (receipt: SafeReceipt | null) =>
-      snapshot(stale, { safeNonce: stale.nonce + 1, executedAtNonce: [{ tx: fiftyTx, receipt }], finalizedBlock: FAR_FUTURE });
+      snapshot(stale, {
+        safeNonce: stale.nonce + 1,
+        executedAtNonce: [{ tx: fiftyTx, receipt, canonicalBlockHash: BLOCK_HASH }],
+        finalizedBlock: FAR_FUTURE,
+      });
 
     it("is replaced_executed when the replacement sent HENKAKU to the applicant, whatever the amount", () => {
       expect(observeSafeTx({ step: "distribution", applicant: RECIPIENT, snapshot: replacedBy(batchReceipt) }).status).toBe("replaced_executed");
@@ -266,12 +319,21 @@ describe("relinkBlock", () => {
     expect(relinkBlock([{ status: "failed", tx: tx() }, { status: "awaiting_execution", tx: tx({ nonce: 9 }) }], next)).toBe("pending");
   });
 
-  it("allows the transaction executed at the existing proposal's nonce, which can no longer be executed", () => {
+  it("allows the proved execution at the existing proposal's nonce, which can no longer be executed", () => {
     const replacement = tx({ safeTxHash: `0x${"cc".repeat(32)}`, isExecuted: true, isSuccessful: true, transactionHash: `0x${"dd".repeat(32)}`, blockNumber: 1 });
     for (const status of ["awaiting_confirmations", "replacement_unconfirmed", "replaced_executed"] as const) {
-      expect(relinkBlock([{ status, tx: tx() }], replacement)).toBeNull();
+      expect(relinkBlock([{ status, tx: tx() }], replacement, "verified")).toBeNull();
+      expect(relinkBlock([{ status, tx: tx() }], { ...replacement, isSuccessful: false }, "failed")).toBeNull();
     }
   });
+
+  it.each([undefined, "awaiting_finality", "unverified", "unknown"] as const)(
+    "does not let a service-only execution at the same nonce bypass the relink block (%s)",
+    (status) => {
+      const replacement = tx({ safeTxHash: `0x${"cc".repeat(32)}`, isExecuted: true, isSuccessful: false });
+      expect(relinkBlock([{ status: "awaiting_execution", tx: tx() }], replacement, status)).toBe("pending");
+    },
+  );
 
   it("does not let an unexecuted proposal at the same nonce through", () => {
     const sameNonce = tx({ safeTxHash: `0x${"cc".repeat(32)}` });

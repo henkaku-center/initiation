@@ -135,7 +135,7 @@ export async function linkSafeTransaction(params: {
     for (const { link, status, tx } of existing) {
       await repositories.safeTransactions.recordObservation({ id: link.id, observedStatus: status, txHash: tx.transactionHash });
     }
-    const block = relinkBlock(existing, observed.tx);
+    const block = relinkBlock(existing, observed.tx, observed.status);
     if (block) return { ok: false, error: relinkBlockMessage[block] };
 
     await repositories.safeTransactions.link({
@@ -157,7 +157,7 @@ export async function linkSafeTransaction(params: {
     if (error instanceof SafeLinkConflictError) {
       return {
         ok: false,
-        error: "確認している間に、この工程へ別の取引が紐付けられました。画面を再読み込みして最新の状況を確認してください",
+        error: "確認している間に、この工程が完了したか、別の取引がこの工程に紐付けられたため、保存できませんでした。画面を再読み込みして最新の状況を確認してください",
       };
     }
     const handled = guardError(error);

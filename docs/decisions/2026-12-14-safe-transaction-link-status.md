@@ -12,10 +12,10 @@
 | --- | --- | --- |
 | `awaiting_confirmations` | 署名待ち | 未実行で、必要な署名が集まっていない |
 | `awaiting_execution` | 実行待ち | 未実行で、必要な署名が集まっている |
-| `awaiting_finality` | 実行結果の確定待ち | サービスは実行済み・成功と返したが、Polygon上でまだ確かめられていない |
+| `awaiting_finality` | 実行結果の確定待ち | サービスは実行済みと返したが、Polygon上でまだ結果を確かめられていない |
 | `verified` | 照合済み（未反映） | 2026-11-26の決定の「完了を反映できる条件」をすべて満たした |
 | `unverified` | 実行済み・照合できません | 実行済みだが、その工程の結果として確かめられなかった |
-| `failed` | 実行に失敗 | サービスが実行済み・失敗と返した |
+| `failed` | 実行に失敗 | サービスが失敗を報告し、Polygonで確定したレシートに対象Safe・提案の `ExecutionFailure` がある |
 | `replacement_unconfirmed` | 取消・置換を確認中 | 未実行のままSafeのnonceが進んでいるが、置換が確定していない |
 | `replaced` | 取消・置換済み | 同じnonceで別の取引の実行が確定し、その工程の結果は出ていない |
 | `replaced_executed` | 置換先で処理済み | 同じnonceで別の取引の実行が確定し、その工程の結果がすでに出ている |

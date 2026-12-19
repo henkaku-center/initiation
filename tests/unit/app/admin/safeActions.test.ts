@@ -415,10 +415,11 @@ describe("linkSafeTransaction: 二重の提案を防ぐ", () => {
     expect(linkMock).not.toHaveBeenCalled();
   });
 
-  it("does not link when another admin linked a transaction in the meantime", async () => {
+  it("asks for a reload when the step may have completed or another transaction may have been linked", async () => {
     linkMock.mockRejectedValue(new MockSafeLinkConflictError());
     const result = await linkSafeTransaction(params);
     expect(result.ok).toBe(false);
+    expect(result.error).toContain("この工程が完了したか、別の取引がこの工程に紐付けられた");
     expect(result.error).toContain("再読み込み");
   });
 });
