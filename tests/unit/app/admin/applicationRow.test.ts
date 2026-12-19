@@ -8,7 +8,11 @@ import type { Address, ApplicationWithMember, SafeTransactionLink } from "@/lib/
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/app/admin/actions", () => ({ transitionApplication: vi.fn() }));
-vi.mock("@/app/admin/safeActions", () => ({ linkSafeTransaction: vi.fn(), refreshSafeTransaction: vi.fn() }));
+vi.mock("@/app/admin/safeActions", () => ({
+  confirmSafeStep: vi.fn(),
+  linkSafeTransaction: vi.fn(),
+  refreshSafeTransaction: vi.fn(),
+}));
 
 function application(overrides: Partial<ApplicationWithMember> = {}): ApplicationWithMember {
   return {
@@ -179,13 +183,47 @@ describe("AdminApplicationRow", () => {
     expect(html).toContain(SAFE_TX);
   });
 
-  it("offers the verified tx hash for the completion record without completing anything itself", () => {
+  it("offers to record the allowlist step once its transaction is verified", () => {
     const html = render(application(), { allowlist: safeLink({ observedStatus: "verified", txHash: TX_HASH }) });
     expect(html).toContain("照合済み");
     expect(html).toContain(TX_HASH);
-    expect(html).toContain("tx hashをコピー");
-    expect(html).toContain("Allowlist 追加済みにする");
+    expect(html).toContain(">追加済みにして次へ<");
     expect(html).toContain("申請の状態はまだ変わっていません");
+  });
+
+  it("offers to record the distribution step once its transaction is verified", () => {
+    const link = safeLink({ step: "distribution", safeAddress: DISTRIBUTION_SAFE.toLowerCase() as Address, observedStatus: "verified", txHash: TX_HASH });
+    const html = render(application({ allowlistStatus: "added" }), { distribution: link });
+    expect(html).toContain(">照合結果で配布済みにする<");
+    expect(html).not.toContain(">追加済みにして次へ<");
+  });
+
+  it.each([
+    "awaiting_confirmations",
+    "awaiting_execution",
+    "awaiting_finality",
+    "unverified",
+    "failed",
+    "replacement_unconfirmed",
+    "replaced",
+    "replaced_executed",
+    "unknown",
+  ] as const)("does not offer to record completion while the transaction is %s", (observedStatus) => {
+    const html = render(application(), { allowlist: safeLink({ observedStatus, txHash: TX_HASH }) });
+    // 手順の説明にも同じ名前が出るため、ボタンそのものがないことを見る。
+    expect(html).not.toContain(">追加済みにして次へ<");
+    expect(html).not.toContain(">照合結果で配布済みにする<");
+  });
+
+  it("tells the operator, in the step list, to finish with the verified result rather than typing the tx hash", () => {
+    const allowlist = render(application());
+    expect(allowlist).toContain("照合済みになったら「追加済みにして次へ」を選ぶ");
+    const distribution = render(application({ allowlistStatus: "added" }));
+    expect(distribution).toContain("照合済みになったら「照合結果で配布済みにする」を選ぶ");
+  });
+
+  it("does not offer to record completion while nothing is linked", () => {
+    expect(render(application())).not.toContain(">追加済みにして次へ<");
   });
 
   it.each([

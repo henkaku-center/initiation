@@ -17,6 +17,7 @@ import {
   ConcurrentTransitionError,
   DuplicateApplicationError,
   DuplicateSafeTransactionError,
+  SafeLinkChangedError,
   SafeLinkConflictError,
   type ApplicationRepository,
   type CheckinRepository,
@@ -293,6 +294,22 @@ const safeTransactions: SafeTransactionRepository = {
       .order("created_at", { ascending: false });
     if (error) throw error;
     return (data ?? []).map((row) => toSafeTransactionLink(row as Row));
+  },
+
+  async confirmStep({ applicationId, field, toStatus, expectedStatus, actorAddress, txId, safeTransactionId }) {
+    const { data, error } = await client().rpc("confirm_application_safe_step", {
+      p_application_id: applicationId,
+      p_field: field,
+      p_to_status: toStatus,
+      p_expected_status: expectedStatus,
+      p_actor_address: normalizeAddress(actorAddress),
+      p_tx_id: txId.toLowerCase(),
+      p_safe_transaction_id: safeTransactionId,
+    });
+    if (error) throw error;
+    if (data === "link_changed") throw new SafeLinkChangedError();
+    if (data === "conflict") throw new ConcurrentTransitionError();
+    if (data !== "ok") throw new Error(`unexpected result from confirm_application_safe_step: ${String(data)}`);
   },
 
   async recordObservation({ id, observedStatus, txHash }) {

@@ -111,7 +111,7 @@
 | --- | --- | --- |
 | `submitApplication` | 5回 / 24時間 | メンバー |
 | `checkin` | 20回 / 24時間 | メンバー |
-| `transitionApplication` | 120回 / 1時間 | 管理者 |
+| `transitionApplication` / `confirmSafeStep` | 合わせて120回 / 1時間 | 管理者 |
 | `linkSafeTransaction` / `refreshSafeTransaction` | 合わせて240回 / 1時間 | 管理者 |
 
 数え上げはDB側の `consume_rate_limit()` が「加算して返す」までを1文で行います。読み取り・加算・書き込みを分けると、**同時に呼ばれたときに上限を越えて通ってしまう**ためです。
@@ -161,7 +161,9 @@ Supabase PostgreSQL
 
 状態を変えると `application_events` テーブルに、実行者のアドレス・時刻・変更前後の状態・理由・tx hashが記録されます。**この監査ログは、誰がいつ何を承認したかを後から追えるようにするためのものです。** Allowlist追加とトークン配布は人手のオンチェーン操作なので、記録が唯一の裏付けになります。
 
-承認後の工程には、Safeで作成した提案を紐付けられます（`application_safe_transactions` テーブル、[決定事項](/decisions/2026-11-26-safe-handoff-and-status)）。保存するのは提案ID・実行後のtx hash・最後に取得できた状況で、**この行は申請の状態を変えません。** 状況は Safe Transaction Service とPolygonからサーバー側（`lib/safe/`）で取得し、照合の判定は `lib/domain/safeTransaction.ts` と `lib/domain/safeObservation.ts` の純粋関数が行います。取得は紐付けと再取得の操作時だけで、一覧の表示では外部を呼びません。工程に別の取引を紐付けるときは、紐付け済みの取引をすべて取得し直し、どれも二度と実行されず結果も出ていないと確かめてから、DB関数 `link_application_safe_transaction` で件数を条件に保存します（二重の提案を防ぐ。[決定事項](/decisions/2026-12-15-safe-duplicate-proposal-guard)）。
+承認後の工程には、Safeで作成した提案を紐付けられます（`application_safe_transactions` テーブル、[決定事項](/decisions/2026-11-26-safe-handoff-and-status)）。保存するのは提案ID・実行後のtx hash・最後に取得できた状況で、**この行は申請の状態を変えません。** 状況は Safe Transaction Service とPolygonからサーバー側（`lib/safe/`）で取得し、照合の判定は `lib/domain/safeTransaction.ts` と `lib/domain/safeObservation.ts` の純粋関数が行います。取得は紐付け・再取得・完了の確定の操作時だけで、一覧の表示では外部を呼びません。工程に別の取引を紐付けるときは、紐付け済みの取引をすべて取得し直し、どれも二度と実行されず結果も出ていないと確かめてから、DB関数 `link_application_safe_transaction` で件数を条件に保存します（二重の提案を防ぐ。[決定事項](/decisions/2026-12-15-safe-duplicate-proposal-guard)）。
+
+照合済みの取引からは、工程の完了を確定できます（`confirmSafeStep`、[決定事項](/decisions/2026-12-14-safe-step-confirmation)）。**確定の操作は、押された時点で状況を取り直して照合し直します。** 保存済みの状況は根拠にせず、照合できた場合だけ、その取引のtx hashで上の状態遷移を行います。状態遷移は DB関数 `confirm_application_safe_step` で、照合した取引がいまも工程の現在の紐付けであることの確認と同じトランザクションの中で行います。紐付けの関数と同じく申請の行をロックするため、照合中に別の管理者が紐付け直した取引を根拠に完了することはありません。
 
 ## オンチェーン操作を自動化していない理由
 
