@@ -26,7 +26,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "siwe": "^3.0.0",
-    "viem": "^2.58.8",
+    "viem": "^2.58.14",
     "wagmi": "^3.7.11"
   },
   "devDependencies": {
@@ -47,11 +47,5 @@
     "vite": "8.4.0",
     "vitepress": "2.0.0-alpha.21",
     "vitest": "^5.1.2"
-  },
-  "pnpm": {
-    "overrides": {
-      "ethers@6.17.0>ws": "8.23.1",
-      "viem@2.58.8>ws": "8.23.1"
-    }
   }
 }
