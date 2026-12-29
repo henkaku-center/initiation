@@ -1,7 +1,7 @@
 .pd-typography-hero {
   --hero-progress: 0;
   position: relative;
-  height: 224svh;
+  height: 280svh;
   background: #fff;
 }
 .pd-typography-hero-panel {
@@ -34,9 +34,6 @@
 html[data-theme="light"] .pd-hero-transition {
   height: clamp(120px, 18svh, 190px);
   background: linear-gradient(180deg, #000 0%, #16171a 30%, #70727a 65%, #c3c3c2 85%, var(--pd-paper) 100%);
-}
-@media (max-width: 820px) {
-  .pd-typography-hero { height: 207svh; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pd-typography-hero { height: 100svh; }

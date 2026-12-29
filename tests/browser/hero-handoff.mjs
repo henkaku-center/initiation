@@ -33,36 +33,16 @@ try {
         await page.locator('.frequency-entry').nth(3).waitFor();
         await page.getByRole('button', { name: theme === 'light' ? 'ライトモード' : 'ダークモード', exact: true }).click();
         const frame = page.frameLocator('iframe[title="文字で描く変革"]');
-        const gate = 540;
-        for (const input of ['wheel', 'touch', 'keyboard', 'parent-keyboard', 'focused-sheet', 'ArrowDown', 'Space', 'End']) {
-          await page.waitForTimeout(500);
+        for (const input of ['wheel', 'PageDown', 'ArrowDown', 'Space', 'End']) {
           await page.evaluate(() => window.henkakuGatewayReset());
-          if (input === 'focused-sheet') await frame.locator('#sheet').focus();
-          if (input === 'keyboard') await frame.locator('body').click({ position: { x: 5, y: 5 } });
-          if (['parent-keyboard', 'ArrowDown', 'Space', 'End'].includes(input)) await page.locator('#portal-main').evaluate(el => el.focus({ preventScroll: true }));
-          const send = async () => {
-            if (input === 'wheel') {
-              await page.mouse.move(width / 2, 450);
-              await page.mouse.wheel(0, 400);
-            } else if (input === 'touch') {
-              assert.equal(await frame.locator('body').evaluate(body => {
-                const touch = y => new Touch({ identifier: 1, target: body, clientX: 100, clientY: y });
-                window.dispatchEvent(new TouchEvent('touchstart', { touches: [touch(500)] }));
-                return window.dispatchEvent(new TouchEvent('touchmove', { touches: [touch(300)], cancelable: true }));
-              }), false, 'touch must be consumed while assembling');
-            } else await page.keyboard.press(['ArrowDown', 'Space', 'End'].includes(input) ? input : 'PageDown');
-          };
-          await send();
-          await page.waitForTimeout(150);
-          assert.equal(await page.evaluate(() => scrollY), 0, `${input}: first movement must wait`);
-          assert.equal(await frame.locator('#sheet').evaluate(el => el.classList.contains('is-dispersed')), false, `${input}: must assemble`);
-          await page.waitForTimeout(gate + 50);
-          if (input === 'touch') {
-            assert.equal(await frame.locator('body').evaluate(body => window.dispatchEvent(new TouchEvent('touchmove', { touches: [new Touch({ identifier: 1, target: body, clientY: 100 })], cancelable: true }))), false, 'touch must advance through the paced hero');
-            await page.mouse.wheel(0, 400);
-          } else if (input === 'wheel') await page.mouse.wheel(0, 400);
-          else await page.keyboard.press(['ArrowDown', 'Space', 'End'].includes(input) ? input : 'PageDown');
+          await page.locator('#portal-main').evaluate(el => el.focus({ preventScroll: true }));
+          if (input === 'wheel') {
+            await page.mouse.move(width / 2, 450);
+            await page.mouse.wheel(0, 120);
+          } else await page.keyboard.press(input);
           await page.waitForFunction(() => scrollY > 0);
+          await frame.locator('#sheet:not(.is-dispersed)').waitFor({ state: 'attached' });
+          await page.waitForTimeout(500);
         }
         assert.equal(await page.locator('.pd-inline-gateway').getAttribute('data-theme'), theme);
         await page.locator('[data-gateway-section="01-community-pulse"]').scrollIntoViewIfNeeded();
@@ -73,7 +53,7 @@ try {
         await page.mouse.move(width / 2, 450);
         await page.mouse.wheel(0, 400);
         await page.waitForTimeout(150);
-        assert.equal(await page.evaluate(() => scrollY), 0, 'reset must re-arm gate');
+        await page.waitForFunction(() => scrollY > 0);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.locator('.pd-inline-gateway a[href="/setup"]').first().click();
         await page.waitForURL(`${origin}/setup`);

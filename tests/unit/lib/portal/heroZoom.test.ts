@@ -1,40 +1,27 @@
 import { expect, it } from "vitest";
-import { zoomAmountForProgress } from "../../../../public/demo-assets/gateway/henkaku-typography/zoom.js";
+import { heroDisplayProgress, heroProgress } from "@/lib/portal/heroProgress";
 
-const scale = (amount: number) => 5000 ** (amount ** 1.35);
-const original = (p: number) => Math.min(1, (p - .18) / .8);
-
-it("zooms from the first pixel and retraces the curve back to 1x", () => {
-  const forward = Array.from({ length: 2001 }, (_, i) => zoomAmountForProgress(i / 2000));
-  expect(forward[0]).toBe(0);
-  expect(scale(forward[1]).toFixed(4)).not.toBe("1.0000");
-  expect(scale(zoomAmountForProgress(.0405))).toBeGreaterThan(1.03);
-  for (let i = 1960; i > 0; i--) {
-    expect(forward[i]).toBeGreaterThan(forward[i - 1]);
-    expect(zoomAmountForProgress((i - 1) / 2000)).toBe(forward[i - 1]);
-  }
+it("uses sticky travel even if the browser toolbar changes the viewport", () => {
+  expect(heroProgress(-535, 2070, 1000)).toBe(.5);
+  expect(heroProgress(-620, 2240, 1000)).toBe(.5);
 });
 
-it("matches the original curve through second order at blackout and preserves the rest", () => {
-  for (let i = 550; i <= 1000; i++) {
-    expect(zoomAmountForProgress(i / 1000)).toBe(original(i / 1000));
-  }
-  const h = .00001;
-  const at = zoomAmountForProgress(.55);
-  const left = zoomAmountForProgress(.55 - h);
-  expect((at - left) / h).toBeCloseTo(1 / .8, 7);
-  expect((at - 2 * left + zoomAmountForProgress(.55 - 2 * h)) / h ** 2).toBeCloseTo(0, 3);
+it("clamps overscroll and skips motion when there is no sticky travel", () => {
+  expect(heroProgress(50, 2240, 1000)).toBe(0);
+  expect(heroProgress(-5000, 2240, 1000)).toBe(1);
+  expect(heroProgress(-500, 1000, 1000)).toBe(0);
 });
 
-it("speeds up the demo approach without changing the blackout or reversing direction", () => {
-  const demo = (p: number) => zoomAmountForProgress(p, true);
-  expect(scale(demo(.1))).toBeGreaterThan(2.3);
-  expect(scale(demo(.2))).toBeGreaterThan(3.8);
-  expect(demo(0)).toBe(0);
-  for (let i = 1; i <= 1000; i++) {
-    const p = i / 1000;
-    if (p < .55) expect(demo(p)).toBeGreaterThan(zoomAmountForProgress(p));
-    else expect(demo(p)).toBe(zoomAmountForProgress(p));
-    if (p <= .98) expect(demo(p)).toBeGreaterThan(demo(p - .001));
-  }
+it("holds for 420ms after assembly and limits only the initial visual catch-up", () => {
+  expect(heroDisplayProgress(.7, 420, 0)).toBe(0);
+  expect(heroDisplayProgress(.7, 600, .15)).toBeCloseTo(.18);
+  expect(heroDisplayProgress(.1, 600, .15)).toBe(.1);
+  expect(heroDisplayProgress(.7, 1120, .68)).toBe(.7);
+  expect(heroDisplayProgress(0, 600, .15)).toBe(0);
+  expect(heroDisplayProgress(1, 50, 0)).toBe(1);
+});
+
+it("does not skip the approach after a stalled animation frame", () => {
+  expect(heroDisplayProgress(.7, 1800, 0)).toBeCloseTo(.05);
+  expect(heroDisplayProgress(.7, 1900, .05)).toBeCloseTo(.1);
 });

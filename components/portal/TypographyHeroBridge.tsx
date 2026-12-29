@@ -1,22 +1,14 @@
-// ABOUTME: Add the published typography hero before the unchanged experience demo.
-// ABOUTME: Its scroll zoom and darkening hand off to the original demo shell.
 "use client";
 
 import { useEffect, useRef } from "react";
-import { createHeroScrollPacer } from "@/lib/portal/heroScrollPacer";
-import { createHeroWheelFilter, heroScrollGateMs } from "@/lib/portal/heroScrollGate";
+import { heroDisplayProgress, heroProgress } from "@/lib/portal/heroProgress";
 import "./typography-hero-bridge.css";
 
-type HeroWindow = Window & {
-  henkakuGatewayMoveIntent?: (delta: number, source?: "wheel") => boolean;
-  henkakuGatewayReset?: () => void;
-  henkakuGatewayScrollIntent?: () => boolean;
-  henkakuGatewayReverseIntent?: () => boolean;
-};
+type HeroWindow = Window & { henkakuGatewayReset?: () => void };
 type HeroFrame = Window & {
   henkakuAssemble?: () => void;
   henkakuDisperse?: () => void;
-  henkakuSetZoom?: (progress: number, immediate?: boolean) => void;
+  henkakuSetZoom?: (progress: number) => void;
 };
 
 export function TypographyHeroBridge() {
@@ -25,187 +17,98 @@ export function TypographyHeroBridge() {
   const frame = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
-    const heroWindow = window as HeroWindow;
-    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-    let startedAt: number | null = null;
-    let assembled = false;
-    let previousScrollY = window.scrollY;
-    let touchY: number | null = null;
-    let ticking = false;
-    const pacer = createHeroScrollPacer();
-    let motionFrame: number | null = null;
-    let previousTime: number | null = null;
-    const bounds = () => {
-      const rect = section.current?.getBoundingClientRect();
-      // Sticky travel follows the 100svh panel even when browser chrome changes innerHeight.
-      const panelHeight = panel.current?.getBoundingClientRect().height ?? innerHeight;
-      const top = rect?.top ?? 0;
-      const start = top + window.scrollY;
-      const distance = Math.max(1, (rect?.height ?? panelHeight) - panelHeight);
-      const visible = Boolean(rect && top < innerHeight && rect.bottom > panelHeight);
-      return { start, distance, end: start + distance, top, visible };
+    const hero = section.current!;
+    const sticky = panel.current!;
+    const iframe = frame.current!;
+    const host = window as HeroWindow;
+    const child = () => iframe.contentWindow as HeroFrame | null;
+    let previous: number | undefined;
+
+    let displayed = 0;
+    let started: number | undefined;
+    let animation: number | undefined;
+    const stopIntro = () => {
+      if (animation !== undefined) cancelAnimationFrame(animation);
+      animation = undefined;
+      started = undefined;
     };
-    const stopMotion = () => {
-      pacer.reset();
-      if (motionFrame !== null) cancelAnimationFrame(motionFrame);
-      motionFrame = null;
-      previousTime = null;
-    };
-    const child = () => frame.current?.contentWindow as HeroFrame | null;
-    const progress = () => {
-      const { top, distance } = bounds();
-      return Math.min(1, Math.max(0, -top / distance));
-    };
-    const visible = () => bounds().visible;
-    const update = () => {
-      ticking = false;
-      const value = reducedMotion.matches ? 0 : progress();
-      section.current?.style.setProperty("--hero-progress", value.toFixed(4));
-      child()?.henkakuSetZoom?.(value, true);
-    };
-    const requestUpdate = () => {
-      if (ticking) return;
-      ticking = true;
-      requestAnimationFrame(update);
-    };
-    const forward = () => {
-      if (reducedMotion.matches || !visible()) return false;
-      if (startedAt === null) {
-        startedAt = performance.now();
-        ignoreWheel(0, startedAt);
-        assembled = true;
-        child()?.henkakuAssemble?.();
-        return true;
-      }
-      return performance.now() - startedAt < heroScrollGateMs;
-    };
-    const reverse = () => {
-      if (!visible() || progress() > .02 || !assembled) return false;
-      startedAt = null;
-      assembled = false;
-      child()?.henkakuSetZoom?.(0, true);
-      child()?.henkakuDisperse?.();
-      return true;
-    };
-    const animate = (time: number) => {
-      motionFrame = null;
-      const { start, distance, end } = bounds();
-      const step = pacer.advance(previousTime === null ? 16 : time - previousTime, distance);
-      previousTime = time;
-      if (!step) { previousTime = null; return; }
-      window.scrollTo({ top: Math.max(start, Math.min(end, window.scrollY + step)), behavior: "instant" });
-      update();
-      if (window.scrollY >= end - 1 || window.scrollY <= start) stopMotion();
-      else motionFrame = requestAnimationFrame(animate);
-    };
-    const ignoreWheel = createHeroWheelFilter();
-    const move = (delta: number, source?: "wheel") => {
-      if (!delta || reducedMotion.matches) return false;
-      const { start, distance, end } = bounds();
-      // Filter before both reverse() and the pacer, which can also trigger onScroll.
-      if (source === "wheel" && assembled && window.scrollY >= start && progress() <= .02
-        && ignoreWheel(delta, performance.now())) return true;
-      if (window.scrollY < start || window.scrollY >= end - 1 || (delta < 0 && window.scrollY <= start)) {
-        stopMotion();
-        if (delta < 0) reverse();
-        return false;
-      }
-      if (delta > 0 && forward()) return true;
-      if (delta < 0) reverse();
-      pacer.push(delta, distance);
-      if (motionFrame === null) motionFrame = requestAnimationFrame(animate);
-      return true;
-    };
-    const reset = () => {
-      stopMotion();
-      startedAt = null;
-      assembled = false;
-      previousScrollY = 0;
-      child()?.henkakuDisperse?.();
-      child()?.henkakuSetZoom?.(0, true);
-      window.scrollTo({ top: 0, behavior: "instant" });
-      requestUpdate();
-    };
-    const onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey || event.defaultPrevented) return;
-      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
-      if (move(event.deltaY * unit, "wheel")) event.preventDefault();
-    };
-    const onTouchStart = (event: TouchEvent) => { touchY = event.touches[0]?.clientY ?? null; };
-    const onTouchMove = (event: TouchEvent) => {
-      const next = event.touches[0]?.clientY ?? null;
-      if (next !== null && touchY !== null && move(touchY - next)) event.preventDefault();
-      touchY = next;
-    };
-    const onScroll = () => {
-      const { start, end } = bounds();
-      if (window.scrollY < start || window.scrollY >= end - 1) stopMotion();
-      if (window.scrollY < previousScrollY) reverse();
-      if (window.scrollY > previousScrollY && visible() && progress() > .02 && !assembled) {
-        assembled = true;
-        child()?.henkakuAssemble?.();
-      }
-      previousScrollY = window.scrollY;
-      requestUpdate();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      // Leave editing and the native activation keys of controls alone.
-      if (target?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
-      if (event.key === " " && target?.closest('button, [role="button"]')) return;
-      const down = ["ArrowDown", "PageDown", "End"].includes(event.key) || (event.key === " " && !event.shiftKey);
-      const up = ["ArrowUp", "PageUp", "Home"].includes(event.key) || (event.key === " " && event.shiftKey);
-      const distance = event.key.startsWith("Arrow") ? 48 : innerHeight * .85;
-      if ((down || up) && move(down ? distance : -distance)) event.preventDefault();
-    };
-    const onMotionChange = () => { stopMotion(); requestUpdate(); };
-    let frameDocument: Document | null = null;
-    const bindFrameKeys = () => {
-      frameDocument?.removeEventListener("keydown", onKeyDown);
-      frameDocument = frame.current?.contentDocument ?? null;
-      frameDocument?.addEventListener("keydown", onKeyDown);
+    const paint = () => {
+      animation = undefined;
+      const position = previous ?? 0;
+      const value = started === undefined ? position
+        : heroDisplayProgress(position, performance.now() - started, displayed);
+      displayed = value;
+      hero.style.setProperty("--hero-progress", String(value));
+      child()?.henkakuSetZoom?.(value);
+      if (value < position) animation = requestAnimationFrame(paint);
+      else started = undefined;
     };
 
-    heroWindow.henkakuGatewayMoveIntent = move;
-    heroWindow.henkakuGatewayReset = reset;
-    heroWindow.henkakuGatewayScrollIntent = forward;
-    heroWindow.henkakuGatewayReverseIntent = reverse;
-    const iframe = frame.current;
-    iframe?.addEventListener("load", bindFrameKeys);
-    bindFrameKeys();
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("wheel", onWheel, { passive: false });
-    window.addEventListener("touchstart", onTouchStart, { passive: true });
-    window.addEventListener("touchmove", onTouchMove, { passive: false });
-    window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("resize", requestUpdate);
-    reducedMotion.addEventListener("change", onMotionChange);
-    requestUpdate();
+    const waitForAssembly = () => {
+      const sheet = iframe.contentDocument?.getElementById("sheet");
+      // Word drift is an infinite animation. Only wait for finite CSS transitions.
+      const moving = sheet?.getAnimations({ subtree: true }).some(effect =>
+        "transitionProperty" in effect && effect.playState === "running"
+      );
+      if (moving) {
+        animation = requestAnimationFrame(waitForAssembly);
+        return;
+      }
+      // Let the completed lettering paint before starting its viewing interval.
+      animation = requestAnimationFrame(() => {
+        started = performance.now();
+        paint();
+      });
+    };
+
+    const render = () => {
+      const { top, height } = hero.getBoundingClientRect();
+      const progress = heroProgress(top, height, sticky.getBoundingClientRect().height);
+      if (progress === previous) return;
+      const scene = child();
+      if (progress > 0 && !previous) {
+        scene?.henkakuAssemble?.();
+        // Restored positions and direct navigation should render immediately.
+        if (previous === 0 && progress < 1) {
+          animation = requestAnimationFrame(waitForAssembly);
+        }
+      }
+      if (progress === 0 && previous) scene?.henkakuDisperse?.();
+      previous = progress;
+      if (progress === 0 || progress === 1) stopIntro();
+      if (animation === undefined) paint();
+    };
+    const syncFrame = () => {
+      stopIntro();
+      previous = undefined;
+      render();
+    };
+    host.henkakuGatewayReset = () => {
+      window.scrollTo({ top: 0, behavior: "instant" });
+      child()?.henkakuDisperse?.();
+      render();
+    };
+
+    const resize = new ResizeObserver(render);
+    resize.observe(hero);
+    resize.observe(sticky);
+    iframe.addEventListener("load", syncFrame);
+    window.addEventListener("scroll", render, { passive: true });
+    window.addEventListener("pageshow", syncFrame);
+    render();
     return () => {
-      stopMotion();
-      delete heroWindow.henkakuGatewayMoveIntent;
-      delete heroWindow.henkakuGatewayReset;
-      delete heroWindow.henkakuGatewayScrollIntent;
-      delete heroWindow.henkakuGatewayReverseIntent;
-      iframe?.removeEventListener("load", bindFrameKeys);
-      frameDocument?.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("wheel", onWheel);
-      window.removeEventListener("touchstart", onTouchStart);
-      window.removeEventListener("touchmove", onTouchMove);
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("resize", requestUpdate);
-      reducedMotion.removeEventListener("change", onMotionChange);
+      stopIntro();
+      delete host.henkakuGatewayReset;
+      resize.disconnect();
+      iframe.removeEventListener("load", syncFrame);
+      window.removeEventListener("scroll", render);
+      window.removeEventListener("pageshow", syncFrame);
     };
   }, []);
 
   return <section ref={section} className="pd-typography-hero" aria-label="文字から変革へのヒーロー">
     <div ref={panel} className="pd-typography-hero-panel">
-      <iframe ref={frame} src="/demo-assets/gateway/henkaku-typography-hero.html" title="文字で描く変革" onLoad={() => {
-        const child = frame.current?.contentWindow as HeroFrame | null;
-        if (child) child.henkakuSetZoom?.(0, true);
-      }} />
+      <iframe ref={frame} src="/demo-assets/gateway/henkaku-typography-hero.html" title="文字で描く変革" />
     </div>
   </section>;
 }

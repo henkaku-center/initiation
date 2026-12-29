@@ -41,7 +41,6 @@
       .cursor-henkaku { display: none; }
     }
   </style>
-  <script src="henkaku-typography/zoom.js" defer></script>
   <script src="henkaku-typography/script.js" defer></script>
 </head>
 <body class="is-loading">
@@ -93,40 +92,14 @@
       sheet.style.setProperty('--focus-x', `${(focusX * 100).toFixed(4)}%`);
       sheet.style.setProperty('--focus-y', `${(focusY * 100).toFixed(4)}%`);
       const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-      const previewMode = new URLSearchParams(
-        window.frameElement ? window.parent.location.search : window.location.search
-      ).get('hero');
-      const fastPreview = previewMode === 'fast' ||
-        (previewMode === null && ['localhost', '127.0.0.1'].includes(location.hostname));
-      let zoomAmount = 0;
-      let zoomTarget = 0;
-      let zoomFrame = null;
-      let previousZoomTime = null;
-      const drawZoom = amount => {
-        const eased = Math.pow(amount, 1.35);
-        sheet.style.setProperty('--zoom-x', `${((.5 - focusX) * eased * 100).toFixed(4)}%`);
-        sheet.style.setProperty('--zoom-y', `${((.5 - focusY) * eased * 100).toFixed(4)}%`);
-        sheet.style.setProperty('--zoom-scale', Math.exp(Math.log(5000) * eased).toFixed(4));
-      };
-      const updateZoom = time => {
-        const elapsed = previousZoomTime === null ? 16 : Math.min(time - previousZoomTime, 64);
-        previousZoomTime = time;
-        zoomAmount = advanceZoom(zoomAmount, zoomTarget, elapsed, 900);
-        drawZoom(zoomAmount);
-        if (zoomAmount !== zoomTarget) zoomFrame = requestAnimationFrame(updateZoom);
-        else { zoomFrame = null; previousZoomTime = null; }
-      };
-      window.henkakuSetZoom = (progress, immediate = false) => {
-        zoomTarget = zoomAmountForProgress(progress, fastPreview);
-        if (immediate || reducedMotion.matches) {
-          if (zoomFrame !== null) cancelAnimationFrame(zoomFrame);
-          zoomFrame = null;
-          previousZoomTime = null;
-          zoomAmount = zoomTarget;
-          drawZoom(zoomAmount);
-        } else if (zoomFrame === null && zoomAmount !== zoomTarget) {
-          zoomFrame = requestAnimationFrame(updateZoom);
-        }
+      window.henkakuSetZoom = progress => {
+        // Equal scroll distances multiply the scale by the same factor.
+        const zoom = Math.min(1, progress / .98);
+        // Avoid painting a huge SVG behind the fully opaque blackout.
+        sheet.hidden = progress >= .95;
+        sheet.style.setProperty('--zoom-x', `${((.5 - focusX) * zoom * 100).toFixed(4)}%`);
+        sheet.style.setProperty('--zoom-y', `${((.5 - focusY) * zoom * 100).toFixed(4)}%`);
+        sheet.style.setProperty('--zoom-scale', Math.exp(Math.log(5000) * zoom).toFixed(4));
       };
       const cursorWord = document.getElementById('cursor-henkaku');
       let stillTimer;
@@ -164,68 +137,11 @@
           return;
         }
         disperse();
-        window.henkakuSetZoom(0, true);
+        window.henkakuSetZoom(0);
         window.scrollTo(0, 0);
       });
       window.henkakuAssemble = assemble;
       window.henkakuDisperse = disperse;
-      const forwardScroll = () => {
-        if (window.frameElement && typeof window.parent.henkakuGatewayScrollIntent === 'function') {
-          return window.parent.henkakuGatewayScrollIntent();
-        }
-        return false;
-      };
-      window.addEventListener('wheel', event => {
-        if (event.ctrlKey || event.defaultPrevented) return;
-        if (window.frameElement && typeof window.parent.henkakuGatewayMoveIntent === 'function') {
-          const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.parent.innerHeight : 1;
-          if (window.parent.henkakuGatewayMoveIntent(event.deltaY * unit, 'wheel')) event.preventDefault();
-          return;
-        }
-        if (event.deltaY < 0) {
-          if (!window.frameElement || window.parent.henkakuGatewayReverseIntent?.()) disperse();
-          return;
-        }
-        if (event.deltaY === 0) return;
-        if (forwardScroll()) event.preventDefault();
-        assemble();
-      }, { passive: false });
-      let touchY = null;
-      window.addEventListener('touchstart', event => {
-        touchY = event.touches[0]?.clientY ?? null;
-      }, { passive: true });
-      window.addEventListener('touchmove', event => {
-        const nextY = event.touches[0]?.clientY ?? null;
-        if (nextY !== null && touchY !== null && window.frameElement && typeof window.parent.henkakuGatewayMoveIntent === 'function') {
-          if (window.parent.henkakuGatewayMoveIntent(touchY - nextY)) event.preventDefault();
-          touchY = nextY;
-          return;
-        }
-        if (nextY !== null && touchY !== null && nextY < touchY) {
-          if (forwardScroll()) event.preventDefault();
-          assemble();
-        }
-        if (nextY !== null && touchY !== null && nextY > touchY) {
-          if (!window.frameElement || window.parent.henkakuGatewayReverseIntent?.()) disperse();
-        }
-        touchY = nextY;
-      }, { passive: false });
-      if (window.frameElement) {
-        let previousParentScrollY = window.parent.scrollY;
-        window.parent.addEventListener('scroll', () => {
-          const nextParentScrollY = window.parent.scrollY;
-          if (typeof window.parent.henkakuGatewayScrollIntent === 'function') {
-            previousParentScrollY = nextParentScrollY;
-            return;
-          }
-          const bounds = window.frameElement.getBoundingClientRect();
-          if (bounds.top < window.parent.innerHeight * .8 && bounds.bottom > window.parent.innerHeight * .2) {
-            if (nextParentScrollY < previousParentScrollY) disperse();
-            if (nextParentScrollY > previousParentScrollY) assemble();
-          }
-          previousParentScrollY = nextParentScrollY;
-        }, { passive: true });
-      }
       document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && !sheet.classList.contains('is-dispersed')) sheet.click();
       });
