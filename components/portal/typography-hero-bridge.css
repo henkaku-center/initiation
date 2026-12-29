@@ -137,8 +137,6 @@ html[data-theme="light"] .pd-hero-transition {
   height: 1px;
   background: currentColor;
 }
-[aria-expanded="true"] .pd-hero-menu-icon::before { transform: translateY(3px) rotate(45deg); }
-[aria-expanded="true"] .pd-hero-menu-icon::after { transform: translateY(-3px) rotate(-45deg); }
 .pd-hero-menu .pd-logo-links {
   position: absolute;
   top: 100%;
@@ -190,7 +188,6 @@ html[data-theme="light"] .pd-hero-transition {
 }
 @media (prefers-reduced-motion: no-preference) {
   .pd-hero-menu-trigger { transition: color 180ms ease; }
-  .pd-hero-menu-icon::before, .pd-hero-menu-icon::after { transition: transform 200ms ease; }
   .pd-hero-menu-list { animation: pd-menu-enter 240ms cubic-bezier(.2,.8,.2,1); }
   @keyframes pd-menu-enter {
     from { opacity: 0; transform: translateY(-8px); }
