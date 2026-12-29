@@ -1,4 +1,4 @@
-// The hero shortcut must expose the same destinations as the main header.
+// Check hero shortcuts and direct navigation from the shared header logo.
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -47,63 +47,22 @@ try {
     await page.waitForURL(origin + '/setup');
     assert.equal(await header.locator('nav a').count(), 4);
     assert.equal(await header.locator('.theme-toggle').count(), 1);
-    const button = header.getByRole('button', { name: 'HENKAKU COMMUNITY メニュー' });
-    const menu = header.getByRole('navigation', { name: 'ロゴメニュー' });
-    const choose = async name => {
-      await activate(button);
-      await activate(menu.getByRole('link', { name, exact: true }));
-    };
-    assert.equal(await page.locator('.pd-hero-menu-icon').count(), 0);
-    if (width === 1440) {
-      await button.hover();
-      await page.waitForFunction(() => {
-        const color = getComputedStyle(document.querySelector('.pd-hero-menu-trigger')).color;
-        const [r,g,b] = color.match(/\d+/g).map(Number);
-        return r === g && g === b && r > 50 && r < 180;
-      }, null, { timeout: 3000 });
-      assert.ok(await menu.isVisible(), 'hover opens the menu without a click');
-      await button.click();
-      const logo = await button.boundingBox();
-      await page.mouse.move(logo.x + 40, logo.y + logo.height + 6);
-      await page.waitForTimeout(250);
-      assert.ok(await menu.isVisible(), 'the space below the logo must keep the menu open');
-      await menu.getByRole('link', { name: 'Check-in' }).hover();
-      const indicators = await menu.locator('a').evaluateAll(items => items.map(a => [
-        getComputedStyle(a, '::before').visibility, getComputedStyle(a).textDecorationLine,
-      ]));
-      assert.deepEqual(indicators[3], ['visible', 'underline']);
-      assert.deepEqual(indicators[1], ['hidden', 'none']);
-      await page.mouse.move(800, 450);
-      await menu.waitFor({ state: 'hidden', timeout: 2000 });
-    }
-    await button.press('Enter');
-    await menu.waitFor();
-    assert.equal(await button.getAttribute('aria-expanded'), 'true');
-    const links = el => el.locator('a').evaluateAll(items => items.map(a => a.getAttribute('href')));
-    assert.deepEqual(await links(menu), ['/#entrance', '/#portal-top', ...await links(page.locator('.pd-header nav'))]);
-    await page.keyboard.press('Tab');
-    assert.equal(await page.evaluate(() => document.activeElement.innerText.trim()), 'Entrance');
-    await page.keyboard.press('Escape');
-    assert.ok(await button.evaluate(el => el === document.activeElement));
-    await activate(button);
-    await page.mouse.click(width - 10, 410);
-    await menu.waitFor({ state: 'hidden' });
-    await choose('TOP');
+    const home = header.locator('.pd-brand');
+    assert.equal(await home.getAttribute('href'), '/#portal-top');
+    if (width === 1440) await home.hover();
+    assert.equal(await header.locator('.pd-logo-links, [aria-expanded]').count(), 0);
+    if (width === 1440) await home.press('Enter');
+    else await activate(home);
     await page.waitForURL(origin + '/#portal-top');
     await page.waitForFunction(() => scrollY > 0 && Math.abs(document.querySelector('.pd-header').getBoundingClientRect().top) < 1);
-    const join = page.locator('.pd-inline-gateway .button-primary[href="/setup"]').first();
-    await activate(join);
-    await page.waitForURL(origin + '/setup');
-    await choose('Entrance');
-    await page.waitForURL(origin + '/#entrance');
-    await page.waitForFunction(() => scrollY === 0 && !!window.henkakuGatewayReset);
+    await page.evaluate(() => window.henkakuGatewayReset());
     await activate(shortcut);
     await atTop();
     await page.evaluate(() => window.henkakuGatewayReset());
     await activate(checkin);
     await page.waitForURL(origin + '/community');
     await page.locator('.pd-daily-checkin').waitFor();
-    console.log('PASS', width, 'home logos, Skip, Setup menu, keyboard, outside dismissal, TOP, Entrance');
+    console.log('PASS', width, 'home logos, Skip, Setup logo to TOP, Check-in');
     await context.close();
   }
 } finally { await browser.close(); }
