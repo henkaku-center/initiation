@@ -18,6 +18,16 @@ try {
     const hero = page.locator('.pd-typography-hero');
     const sheet = hero.frameLocator('iframe').locator('#sheet');
     await sheet.waitFor();
+    const cue = hero.locator('.pd-hero-scroll-cue');
+    assert.equal(await cue.count(), 1);
+    assert.equal((await cue.textContent()).trim(), 'SCROLL');
+    const line = await cue.evaluate(el => getComputedStyle(el, '::after').backgroundImage);
+    assert.match(line, /linear-gradient/);
+    const cueStyle = () => cue.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.opacity, style.pointerEvents];
+    });
+    assert.deepEqual(await cueStyle(), ['1', 'none']);
     const scale = () => hero.evaluate(el => Number(el.querySelector('iframe').contentDocument
       .querySelector('#sheet').style.getPropertyValue('--zoom-scale')));
     const travel = await hero.evaluate(el => el.offsetHeight - el.firstElementChild.offsetHeight);
@@ -48,6 +58,7 @@ try {
     await page.waitForFunction(async () => Boolean(await window.holdSample));
     const sample = await page.evaluate(() => window.holdSample);
     console.log(width, sample);
+    assert.deepEqual(await cueStyle(), ['1', 'none']);
     assert.ok(!sample.moving && sample.hold >= 420, 'must hold after the last transition');
     await page.evaluate(() => window.henkakuGatewayReset());
     assert.equal(await page.evaluate(() => scrollY), 0);
@@ -87,11 +98,25 @@ try {
     assert.equal(await seek(travel), 5000);
     assert.equal(await hero.locator('.pd-typography-hero-panel').evaluate(el => getComputedStyle(el, '::after').opacity), '1');
     assert.equal(await sheet.isVisible(), false);
+    const cueInView = () => cue.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return getComputedStyle(el).visibility === 'visible' && box.top > 0 && box.bottom <= innerHeight && box.width > 0;
+    });
+    assert.ok(await cueInView(), 'cue remains visible on black');
     await seek(travel + 400);
+    assert.ok(await cueInView(), 'cue stays fixed during handoff');
+    const headerY = await page.locator('.pd-header').evaluate(el => Math.ceil(scrollY + el.getBoundingClientRect().top));
+    await seek(headerY);
+    await cue.waitFor({ state: 'hidden' });
+    assert.equal(await cueInView(), false);
+    await seek(travel);
+    await cue.waitFor({ state: 'visible' });
+    assert.ok(await cueInView(), 'reverse scroll restores cue');
     assert.equal(await seek(120), first);
     assert.equal(await sheet.isVisible(), true);
     assert.equal(await seek(0), 1);
     await hero.frameLocator('iframe').locator('#sheet.is-dispersed').waitFor();
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.pd-hero-scroll-cue')).opacity === '1');
     await gesture();
     await page.waitForFunction(() => scrollY > 0);
     await page.evaluate(() => window.henkakuGatewayReset());

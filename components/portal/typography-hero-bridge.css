@@ -12,6 +12,47 @@
   overflow: hidden;
   background: #fff;
 }
+.pd-hero-scroll-cue {
+  position: fixed;
+  z-index: 11;
+  right: max(clamp(20px, 3.2vw, 48px), env(safe-area-inset-right));
+  bottom: max(clamp(24px, 5svh, 56px), env(safe-area-inset-bottom));
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  color: rgb(255 255 255 / 82%);
+  mix-blend-mode: difference;
+  font: 500 10px/1.5 "Times New Roman", serif;
+  letter-spacing: .3em;
+  text-indent: .3em;
+  pointer-events: none;
+  user-select: none;
+}
+.pd-hero-scroll-cue::after {
+  content: "";
+  width: 2px;
+  height: 48px;
+  border-radius: 2px;
+  background: linear-gradient(rgb(255 255 255 / 66%), rgb(255 255 255 / 16%));
+}
+@media (max-width: 767px) {
+  .pd-hero-scroll-cue::after {
+    width: 1px;
+    height: 40px;
+    background: linear-gradient(currentColor, transparent);
+  }
+}
+.pd-typography-hero[data-past-hero] .pd-hero-scroll-cue {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pd-hero-scroll-cue {
+    animation: pd-hero-scroll-hint 2s ease-in-out .6s infinite;
+  }
+  @keyframes pd-hero-scroll-hint {
+    50% { transform: translateY(10px); }
+  }
+}
 .pd-typography-hero-panel::after {
   content: "";
   position: absolute;

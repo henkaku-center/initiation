@@ -13,11 +13,13 @@ type HeroFrame = Window & {
 
 export function TypographyHeroBridge() {
   const section = useRef<HTMLElement>(null);
+  const transition = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
     const hero = section.current!;
+    const gradient = transition.current!;
     const sticky = panel.current!;
     const iframe = frame.current!;
     const host = window as HeroWindow;
@@ -63,6 +65,7 @@ export function TypographyHeroBridge() {
 
     const render = () => {
       const { top, height } = hero.getBoundingClientRect();
+      hero.toggleAttribute("data-past-hero", gradient.getBoundingClientRect().bottom <= 0);
       const progress = heroProgress(top, height, sticky.getBoundingClientRect().height);
       if (progress === previous) return;
       const scene = child();
@@ -92,6 +95,7 @@ export function TypographyHeroBridge() {
     const resize = new ResizeObserver(render);
     resize.observe(hero);
     resize.observe(sticky);
+    resize.observe(gradient);
     iframe.addEventListener("load", syncFrame);
     window.addEventListener("scroll", render, { passive: true });
     window.addEventListener("pageshow", syncFrame);
@@ -106,9 +110,15 @@ export function TypographyHeroBridge() {
     };
   }, []);
 
-  return <section ref={section} className="pd-typography-hero" aria-label="文字から変革へのヒーロー">
-    <div ref={panel} className="pd-typography-hero-panel">
-      <iframe ref={frame} src="/demo-assets/gateway/henkaku-typography-hero.html" title="文字で描く変革" />
-    </div>
-  </section>;
+  return <>
+    <section ref={section} className="pd-typography-hero" aria-label="文字から変革へのヒーロー">
+      <div ref={panel} className="pd-typography-hero-panel">
+        <iframe ref={frame} src="/demo-assets/gateway/henkaku-typography-hero.html" title="文字で描く変革" />
+      </div>
+      <span className="pd-hero-scroll-cue" aria-hidden="true">
+        SCROLL
+      </span>
+    </section>
+    <div ref={transition} className="pd-hero-transition" aria-hidden="true" />
+  </>;
 }

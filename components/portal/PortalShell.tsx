@@ -25,7 +25,6 @@ export function PortalShell({ children }: { children: ReactNode }) {
     <div className={`portal-app${pathname === "/" ? " pd-reference-home" : ""}`}>
       <a className="pd-skip" href="#portal-main">本文へスキップ</a>
       {pathname === "/" && <TypographyHeroBridge />}
-      {pathname === "/" && <div className="pd-hero-transition" aria-hidden="true" />}
       <header className="pd-header">
         <Link href="/" className="pd-brand" aria-label="ページの最初のヒーローに戻る" onClick={(event) => {
           if (pathname !== "/") return;
