@@ -28,11 +28,12 @@ try {
     assert.equal(await page.locator('.pd-hero-menu-icon, .pd-logo-links').count(), 0);
     const checkin = hero.getByRole('link', { name: 'Check-in', exact: true });
     assert.equal(await checkin.count(), 1);
-    const underline = el => el.evaluate(node => {
-      const line = getComputedStyle(node, '::after');
-      return [line.height, line.bottom, line.backgroundColor];
-    });
-    assert.deepEqual(await underline(checkin), await underline(shortcut));
+    const corners = await checkin.evaluate(node => ['::before', '::after'].map(pseudo => {
+      const style = getComputedStyle(node, pseudo);
+      return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+    }));
+    assert.deepEqual(corners, [['1px', '0px', '0px', '1px'], ['0px', '1px', '1px', '0px']]);
+    assert.equal(await shortcut.evaluate(node => getComputedStyle(node, '::after').height), '1px');
     const checkinBounds = await checkin.boundingBox();
     const bounds = await shortcut.boundingBox();
     const brand = await logo.boundingBox();

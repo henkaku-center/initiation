@@ -174,17 +174,28 @@ html[data-theme="light"] .pd-hero-transition {
   white-space: nowrap;
 }
 .pd-hero-checkin {
-  --separator-gap: clamp(18px, 2vw, 28px);
   position: relative;
+  padding-inline: .55em;
   color: inherit;
   font-weight: 600;
 }
-.pd-hero-checkin::before {
+.pd-hero-checkin::before,
+.pd-hero-checkin::after {
   content: "";
-  width: 1px;
-  height: 1.55em;
-  margin-right: calc(var(--separator-gap) - 6px);
-  background: #858585;
+  position: absolute;
+  width: .8em;
+  height: .8em;
+  border: solid currentColor;
+}
+.pd-hero-checkin::before {
+  top: calc(50% - 1.05em);
+  left: 0;
+  border-width: 1px 0 0 1px;
+}
+.pd-hero-checkin::after {
+  right: 0;
+  bottom: calc(50% - 1.05em);
+  border-width: 0 1px 1px 0;
 }
 .pd-go-to-top {
   position: absolute;
@@ -195,17 +206,12 @@ html[data-theme="light"] .pd-hero-transition {
   border: 0;
   color: #545454;
 }
-.pd-go-to-top::after,
-.pd-hero-checkin::after {
+.pd-go-to-top::after {
   content: "";
   position: absolute;
   inset: auto 0 7px;
   height: 1px;
   background: currentColor;
-}
-.pd-hero-checkin::after {
-  left: calc(1px + var(--separator-gap));
-  background: #545454;
 }
 .pd-go-to-top:hover { color: #171717; }
 .pd-hero-checkin:hover { color: #686868; }
