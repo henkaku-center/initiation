@@ -21,6 +21,7 @@ try {
     const cue = hero.locator('.pd-hero-scroll-cue');
     assert.equal(await cue.count(), 1);
     assert.equal((await cue.textContent()).trim(), 'SCROLL');
+    assert.equal(await cue.evaluate(el => getComputedStyle(el).fontSize), width === 390 ? '9px' : '10px');
     const line = await cue.evaluate(el => getComputedStyle(el, '::after').backgroundImage);
     assert.match(line, /linear-gradient/);
     const cueStyle = () => cue.evaluate(el => {
