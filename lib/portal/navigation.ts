@@ -8,6 +8,13 @@ export const portalRoutes = {
   passport: "/passport",
 } as const;
 
+export const portalMenu = [
+  [portalRoutes.setup, "Setup"],
+  [portalRoutes.community, "Community"],
+  [portalRoutes.journey, "Initiation"],
+  [portalRoutes.passport, "My passport"],
+] as const;
+
 export type PortalScreen = keyof typeof portalRoutes;
 
 export function legacyPortalDestination(hash: string): string | null {

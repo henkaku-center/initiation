@@ -8,8 +8,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { SessionStatus } from "@/components/SessionStatus";
 import { PortalDialog } from "./PortalDialog";
+import { HeroMenu } from "./HeroMenu";
 import { TypographyHeroBridge } from "./TypographyHeroBridge";
-import { portalRoutes } from "@/lib/portal/navigation";
+import { portalMenu } from "@/lib/portal/navigation";
 import "./base.css";
 import "./experience.css";
 import "./reference-gateway.css";
@@ -26,21 +27,9 @@ export function PortalShell({ children }: { children: ReactNode }) {
       <a className="pd-skip" href="#portal-main">本文へスキップ</a>
       {pathname === "/" && <TypographyHeroBridge />}
       <header className="pd-header">
-        <Link href="/" className="pd-brand" aria-label="ページの最初のヒーローに戻る" onClick={(event) => {
-          if (pathname !== "/") return;
-          event.preventDefault();
-          const heroWindow = window as Window & { henkakuGatewayReset?: () => void };
-          if (heroWindow.henkakuGatewayReset) heroWindow.henkakuGatewayReset();
-          else window.scrollTo({ top: 0, behavior: "instant" });
-        }}>
-          <svg className="pd-mark" viewBox="0 0 48 60" fill="currentColor" aria-hidden="true"><path d="M0 0 L48 37 L19 37 L0 60 Z" /></svg>
-          <span>HENKAKU<span className="pd-brand-sub">COMMUNITY</span></span>
-        </Link>
+        <HeroMenu key={pathname} header />
         <nav aria-label="メインメニュー">
-          {([
-            [portalRoutes.setup, "Setup"], [portalRoutes.community, "Community"],
-            [portalRoutes.journey, "Initiation"], [portalRoutes.passport, "My passport"],
-          ] as const).map(([href, label]) => <Link key={href} href={href} className={href === "/passport" ? "pd-nav-passport" : undefined} aria-current={pathname === href || (href === "/passport" && pathname === "/apply") || (href === "/community" && pathname === "/checkin") ? "page" : undefined}>{label}{href === "/passport" && <span>↗</span>}</Link>)}
+          {portalMenu.map(([href, label]) => <Link key={href} href={href} className={href === "/passport" ? "pd-nav-passport" : undefined} aria-current={pathname === href || (href === "/passport" && pathname === "/apply") || (href === "/community" && pathname === "/checkin") ? "page" : undefined}>{label}{href === "/passport" && <span>↗</span>}</Link>)}
         </nav>
         <ThemeToggle />
       </header>

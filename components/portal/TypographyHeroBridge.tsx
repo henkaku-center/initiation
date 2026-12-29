@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { HeroMenu } from "./HeroMenu";
 import { heroDisplayProgress, heroProgress } from "@/lib/portal/heroProgress";
 import "./typography-hero-bridge.css";
 
@@ -39,6 +40,7 @@ export function TypographyHeroBridge() {
       const position = previous ?? 0;
       const value = started === undefined ? position
         : heroDisplayProgress(position, performance.now() - started, displayed);
+      if ((value >= .55) !== (displayed >= .55)) hero.toggleAttribute("data-blackout", value >= .55);
       displayed = value;
       hero.style.setProperty("--hero-progress", String(value));
       child()?.henkakuSetZoom?.(value);
@@ -65,7 +67,8 @@ export function TypographyHeroBridge() {
 
     const render = () => {
       const { top, height } = hero.getBoundingClientRect();
-      hero.toggleAttribute("data-past-hero", gradient.getBoundingClientRect().bottom <= 0);
+      // The header follows the gradient. Hide the cue as soon as TOP enters view.
+      hero.toggleAttribute("data-past-hero", gradient.getBoundingClientRect().bottom < window.innerHeight);
       const progress = heroProgress(top, height, sticky.getBoundingClientRect().height);
       if (progress === previous) return;
       const scene = child();
@@ -98,6 +101,7 @@ export function TypographyHeroBridge() {
     resize.observe(gradient);
     iframe.addEventListener("load", syncFrame);
     window.addEventListener("scroll", render, { passive: true });
+    window.addEventListener("resize", render);
     window.addEventListener("pageshow", syncFrame);
     render();
     return () => {
@@ -106,19 +110,23 @@ export function TypographyHeroBridge() {
       resize.disconnect();
       iframe.removeEventListener("load", syncFrame);
       window.removeEventListener("scroll", render);
+      window.removeEventListener("resize", render);
       window.removeEventListener("pageshow", syncFrame);
     };
   }, []);
 
   return <>
-    <section ref={section} className="pd-typography-hero" aria-label="文字から変革へのヒーロー">
+    <section id="entrance" tabIndex={-1} ref={section} className="pd-typography-hero" aria-label="文字から変革へのヒーロー">
       <div ref={panel} className="pd-typography-hero-panel">
+        <HeroMenu />
         <iframe ref={frame} src="/demo-assets/gateway/henkaku-typography-hero.html" title="文字で描く変革" />
       </div>
       <span className="pd-hero-scroll-cue" aria-hidden="true">
         SCROLL
       </span>
     </section>
-    <div ref={transition} className="pd-hero-transition" aria-hidden="true" />
+    <div ref={transition} className="pd-hero-transition">
+      <span id="portal-top" tabIndex={-1} />
+    </div>
   </>;
 }

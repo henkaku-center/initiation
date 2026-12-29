@@ -57,6 +57,8 @@
   </main>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
+      // The portal renders its own logo and navigation outside the frame.
+      if (window.frameElement) document.querySelector('.topbar').remove();
       const sheet = document.getElementById('sheet');
       sheet.addEventListener('click', event => {
         if (event.detail > 0 && matchMedia('(max-width: 820px)').matches) sheet.blur();
@@ -130,12 +132,8 @@
       const disperse = () => {
         if (!sheet.classList.contains('is-dispersed')) sheet.click();
       };
-      document.getElementById('reset-hero').addEventListener('click', event => {
+      document.getElementById('reset-hero')?.addEventListener('click', event => {
         if (event.detail > 0) event.currentTarget.blur();
-        if (window.frameElement && typeof window.parent.henkakuGatewayReset === 'function') {
-          window.parent.henkakuGatewayReset();
-          return;
-        }
         disperse();
         window.henkakuSetZoom(0);
         window.scrollTo(0, 0);

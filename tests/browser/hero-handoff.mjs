@@ -48,7 +48,8 @@ try {
         await page.locator('[data-gateway-section="01-community-pulse"]').scrollIntoViewIfNeeded();
         await page.screenshot({ path: `/private/tmp/pr147-verification/pulse-${width}-${theme}.png` });
         await page.locator('[data-gateway-section="03-frequency"]').scrollIntoViewIfNeeded();
-        await page.getByRole('link', { name: 'ページの最初のヒーローに戻る' }).click();
+        await page.locator('.pd-header .pd-brand').click();
+        await page.locator('.pd-header').getByRole('link', { name: 'Entrance' }).click();
         await page.waitForFunction(() => scrollY === 0);
         await page.mouse.move(width / 2, 450);
         await page.mouse.wheel(0, 400);
