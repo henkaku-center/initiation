@@ -182,7 +182,7 @@ html[data-theme="light"] .pd-hero-transition {
   align-items: center;
   min-height: 44px;
   gap: 6px;
-  font: 400 clamp(14px, 1.2vw, 16px)/1.2 var(--hero-label-font);
+  font: 600 clamp(14px, 1.2vw, 16px)/1.2 var(--hero-label-font);
   white-space: nowrap;
 }
 .pd-hero-checkin {
@@ -190,7 +190,6 @@ html[data-theme="light"] .pd-hero-transition {
   position: relative;
   padding-inline: .55em;
   color: inherit;
-  font-weight: 600;
 }
 .pd-hero-checkin::before,
 .pd-hero-checkin::after {

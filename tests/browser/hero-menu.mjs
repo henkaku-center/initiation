@@ -30,6 +30,8 @@ try {
     assert.equal(await checkin.count(), 1);
     const family = item => item.evaluate(node => getComputedStyle(node).fontFamily);
     assert.equal(await family(shortcut), await family(checkin));
+    assert.equal(await shortcut.evaluate(node => getComputedStyle(node).fontWeight), '600');
+    assert.equal(await shortcut.evaluate(node => getComputedStyle(node).color), 'rgb(84, 84, 84)');
     assert.equal(await family(hero.locator('.pd-hero-scroll-cue')), await family(checkin));
     const separator = await hero.locator('.pd-hero-menu').evaluate(node => {
       const style = getComputedStyle(node, '::after');
