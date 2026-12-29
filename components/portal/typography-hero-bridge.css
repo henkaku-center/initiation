@@ -164,6 +164,17 @@ html[data-theme="light"] .pd-hero-transition {
   align-items: center;
   gap: clamp(18px, 2vw, 28px);
 }
+.pd-typography-hero .pd-hero-menu::after {
+  content: "";
+  flex: 0 0 1px;
+  width: 1px;
+  height: 1.55em;
+  font-size: clamp(14px, 1.2vw, 16px);
+  background: #858585;
+}
+@media (max-width: 370px) {
+  .pd-typography-hero .pd-hero-menu { gap: 10px; }
+}
 .pd-go-to-top,
 .pd-hero-checkin {
   display: inline-flex;
@@ -174,6 +185,7 @@ html[data-theme="light"] .pd-hero-transition {
   white-space: nowrap;
 }
 .pd-hero-checkin {
+  order: 1;
   position: relative;
   padding-inline: .55em;
   color: inherit;

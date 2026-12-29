@@ -28,6 +28,11 @@ try {
     assert.equal(await page.locator('.pd-hero-menu-icon, .pd-logo-links').count(), 0);
     const checkin = hero.getByRole('link', { name: 'Check-in', exact: true });
     assert.equal(await checkin.count(), 1);
+    const separator = await hero.locator('.pd-hero-menu').evaluate(node => {
+      const style = getComputedStyle(node, '::after');
+      return [style.width, style.backgroundColor];
+    });
+    assert.deepEqual(separator, ['1px', 'rgb(133, 133, 133)']);
     const corners = await checkin.evaluate(node => ['::before', '::after'].map(pseudo => {
       const style = getComputedStyle(node, pseudo);
       return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
