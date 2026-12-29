@@ -93,6 +93,11 @@
       sheet.style.setProperty('--focus-x', `${(focusX * 100).toFixed(4)}%`);
       sheet.style.setProperty('--focus-y', `${(focusY * 100).toFixed(4)}%`);
       const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+      const previewMode = new URLSearchParams(
+        window.frameElement ? window.parent.location.search : window.location.search
+      ).get('hero');
+      const fastPreview = previewMode === 'fast' ||
+        (previewMode === null && ['localhost', '127.0.0.1'].includes(location.hostname));
       let zoomAmount = 0;
       let zoomTarget = 0;
       let zoomFrame = null;
@@ -112,7 +117,7 @@
         else { zoomFrame = null; previousZoomTime = null; }
       };
       window.henkakuSetZoom = (progress, immediate = false) => {
-        zoomTarget = Math.max(0, Math.min(1, (progress - .18) / .8));
+        zoomTarget = zoomAmountForProgress(progress, fastPreview);
         if (immediate || reducedMotion.matches) {
           if (zoomFrame !== null) cancelAnimationFrame(zoomFrame);
           zoomFrame = null;

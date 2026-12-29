@@ -36,6 +36,18 @@ try {
     await page.waitForTimeout(300);
     const progress = await hero.evaluate(el => Number(el.style.getPropertyValue('--hero-progress')));
     assert.ok(Math.abs(progress - expected / travel) < 0.006, `progress ${progress}, expected ${expected / travel}`);
+    const scale = await sheet.evaluate(el => Number(el.style.getPropertyValue('--zoom-scale')));
+    assert.ok(scale > 1, 'first input must visibly zoom before the former 18% threshold');
+    const samples = await sheet.evaluate(el => {
+      const frame = el.ownerDocument.defaultView;
+      return [.0405, .1391, .2388, .55, .2388, .1391, .0405, 0].map(p => {
+        frame.henkakuSetZoom(p, true);
+        return Number(el.style.getPropertyValue('--zoom-scale'));
+      });
+    });
+    assert.deepEqual(samples.slice(4), [...samples.slice(0, 3).reverse(), 1]);
+    assert.equal(samples[3], 20.2356);
+    console.log(`PASS ${width}: first scale ${scale}, forward and reverse ${samples}`);
     console.log(`PASS ${width}: ${assembly}ms, travel ${travel}px, 100px input progress ${progress}`);
     await page.evaluate(() => window.henkakuGatewayReset());
     // Simulate a 700px small viewport with taller browser content after toolbar collapse.
