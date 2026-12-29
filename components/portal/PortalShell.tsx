@@ -8,7 +8,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { SessionStatus } from "@/components/SessionStatus";
 import { PortalDialog } from "./PortalDialog";
-import { HeroMenu } from "./HeroMenu";
+import { HeroControls } from "./HeroControls";
 import { TypographyHeroBridge } from "./TypographyHeroBridge";
 import { portalMenu } from "@/lib/portal/navigation";
 import "./base.css";
@@ -27,7 +27,7 @@ export function PortalShell({ children }: { children: ReactNode }) {
       <a className="pd-skip" href="#portal-main">本文へスキップ</a>
       {pathname === "/" && <TypographyHeroBridge />}
       <header className="pd-header">
-        <HeroMenu key={pathname} header />
+        <HeroControls header />
         {pathname !== "/" && <>
           <nav aria-label="メインメニュー">
             {portalMenu.map(([href, label]) => <Link key={href} href={href} className={href === "/passport" ? "pd-nav-passport" : undefined} aria-current={pathname === href || (href === "/passport" && pathname === "/apply") || (href === "/community" && pathname === "/checkin") ? "page" : undefined}>{label}{href === "/passport" && <span>↗</span>}</Link>)}

@@ -78,6 +78,12 @@ try {
     await activate(checkin);
     await page.waitForURL(origin + '/community');
     await page.locator('.pd-daily-checkin').waitFor();
+    const sharedLogo = await home.elementHandle();
+    await activate(header.getByRole('link', { name: 'Setup', exact: true }));
+    await page.waitForURL(origin + '/setup');
+    assert.ok(await home.evaluate((logo, previous) => logo === previous, sharedLogo),
+      'navigation between subpages should reuse the header logo');
+    await sharedLogo.dispose();
     console.log('PASS', width, 'home logos, Skip, Setup logo to TOP, Check-in');
     await context.close();
   }

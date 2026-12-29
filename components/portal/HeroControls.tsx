@@ -19,7 +19,7 @@ function goToTop() {
   target.focus({ preventScroll: true });
 }
 
-export function HeroMenu({ header = false }: { header?: boolean }) {
+export function HeroControls({ header = false }: { header?: boolean }) {
   const pathname = usePathname();
   if (pathname !== "/") return (
     <div className="pd-hero-menu">

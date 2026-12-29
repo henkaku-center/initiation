@@ -2,14 +2,17 @@
 // ABOUTME: Render the actual shells so their public navigation stays covered.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PortalShell } from "@/components/portal/PortalShell";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/" }));
+const usePathname = vi.hoisted(() => vi.fn(() => "/"));
+vi.mock("next/navigation", () => ({ usePathname }));
 vi.mock("@/components/SessionStatus", () => ({ SessionStatus: () => null }));
 vi.mock("@/components/ThemeToggle", () => ({ ThemeToggle: () => null }));
 
 describe("portal footer", () => {
+  afterEach(() => { usePathname.mockReset(); });
+
   it("keeps retired demo controls out of the application", () => {
     const html = renderToStaticMarkup(createElement(PortalShell, null, "Content"));
     expect(html).not.toContain("EXPERIENCE DEMO");
@@ -17,7 +20,11 @@ describe("portal footer", () => {
     expect(html).not.toContain("デモ操作");
     expect(html).not.toContain('href="/demo');
   });
-  it("keeps the outlined passport navigation", () => {
+  it("keeps the outlined passport navigation on subpages only", () => {
+    const home = renderToStaticMarkup(createElement(PortalShell, null, "Content"));
+    expect(home).not.toContain('class="pd-nav-passport"');
+
+    usePathname.mockReturnValue("/setup");
     const html = renderToStaticMarkup(createElement(PortalShell, null, "Content"));
     expect(html).toContain('class="pd-nav-passport"');
     expect(html).toContain('href="/passport"');

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { HeroMenu } from "./HeroMenu";
+import { HeroControls } from "./HeroControls";
 import { heroDisplayProgress, heroProgress } from "@/lib/portal/heroProgress";
 import "./typography-hero-bridge.css";
 
@@ -118,7 +118,7 @@ export function TypographyHeroBridge() {
   return <>
     <section id="entrance" tabIndex={-1} ref={section} className="pd-typography-hero" aria-label="文字から変革へのヒーロー">
       <div ref={panel} className="pd-typography-hero-panel">
-        <HeroMenu />
+        <HeroControls />
         <iframe ref={frame} src="/demo-assets/gateway/henkaku-typography-hero.html" title="文字で描く変革" />
       </div>
       <span className="pd-hero-scroll-cue" aria-hidden="true">
