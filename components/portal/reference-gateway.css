@@ -42,6 +42,8 @@
 }
 @media(max-width:720px){
   .pd-header { display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 8px;padding:14px 5%; }
+  /* Preserve the original logo position and header height on the logo-only home page. */
+  .pd-reference-home .pd-header { grid-template-rows:52px 44px; }
   .pd-header .pd-brand { font-size:20px; }
   .pd-header .theme-toggle { grid-column:2;grid-row:1;margin:0; }
   .pd-header nav { grid-column:1 / -1;grid-row:2;width:100%;margin:0;gap:12px;justify-content:space-between;font-size:12px; }

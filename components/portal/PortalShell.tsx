@@ -28,10 +28,12 @@ export function PortalShell({ children }: { children: ReactNode }) {
       {pathname === "/" && <TypographyHeroBridge />}
       <header className="pd-header">
         <HeroMenu key={pathname} header />
-        <nav aria-label="メインメニュー">
-          {portalMenu.map(([href, label]) => <Link key={href} href={href} className={href === "/passport" ? "pd-nav-passport" : undefined} aria-current={pathname === href || (href === "/passport" && pathname === "/apply") || (href === "/community" && pathname === "/checkin") ? "page" : undefined}>{label}{href === "/passport" && <span>↗</span>}</Link>)}
-        </nav>
-        <ThemeToggle />
+        {pathname !== "/" && <>
+          <nav aria-label="メインメニュー">
+            {portalMenu.map(([href, label]) => <Link key={href} href={href} className={href === "/passport" ? "pd-nav-passport" : undefined} aria-current={pathname === href || (href === "/passport" && pathname === "/apply") || (href === "/community" && pathname === "/checkin") ? "page" : undefined}>{label}{href === "/passport" && <span>↗</span>}</Link>)}
+          </nav>
+          <ThemeToggle />
+        </>}
       </header>
       <ul className="portal-session" aria-label="サインイン状態"><SessionStatus /></ul>
       <div id="portal-main" tabIndex={-1} className={pathname === "/" ? "portal-home" : "portal-content"}>{children}</div>

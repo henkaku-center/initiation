@@ -1,4 +1,5 @@
 // Public home regression checks; no wallet, remote services or database required.
+import { setHomeTheme } from './home-theme.mjs';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -31,7 +32,7 @@ try {
         page.setDefaultTimeout(12000);
         await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await page.locator('.frequency-entry').nth(3).waitFor();
-        await page.getByRole('button', { name: theme === 'light' ? 'ライトモード' : 'ダークモード', exact: true }).click();
+        await setHomeTheme(page, theme);
         const frame = page.frameLocator('iframe[title="文字で描く変革"]');
         for (const input of ['wheel', 'PageDown', 'ArrowDown', 'Space', 'End']) {
           await page.evaluate(() => window.henkakuGatewayReset());
@@ -49,12 +50,7 @@ try {
         await page.screenshot({ path: `/private/tmp/pr147-verification/pulse-${width}-${theme}.png` });
         await page.locator('[data-gateway-section="03-frequency"]').scrollIntoViewIfNeeded();
         await page.locator('.pd-header .pd-brand').click();
-        await page.locator('.pd-header').getByRole('link', { name: 'Entrance' }).click();
-        await page.waitForFunction(() => scrollY === 0);
-        await page.mouse.move(width / 2, 450);
-        await page.mouse.wheel(0, 400);
-        await page.waitForTimeout(150);
-        await page.waitForFunction(() => scrollY > 0);
+        await page.waitForFunction(() => Math.abs(document.querySelector('#portal-top').getBoundingClientRect().top) < 1);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await page.locator('.pd-inline-gateway a[href="/setup"]').first().click();
         await page.waitForURL(`${origin}/setup`);
@@ -103,13 +99,13 @@ try {
           assert.equal(await error.evaluate(el => el.getRootNode() instanceof ShadowRoot), true);
           for (const width of [1440, 390]) for (const theme of ['light', 'dark']) {
             await page.setViewportSize({ width, height: 900 });
-            await page.getByRole('button', { name: theme === 'light' ? 'ライトモード' : 'ダークモード', exact: true }).click();
+            await setHomeTheme(page, theme);
             await error.scrollIntoViewIfNeeded();
             assert.equal(await error.isVisible(), true);
           }
         } else if (mode === 'leave') {
           await page.waitForFunction(() => window.testStarts.length === 2);
-          await page.getByRole('link', { name: 'Setup', exact: true }).click();
+          await page.locator('.pd-inline-gateway a[href="/setup"]').first().click();
           await page.waitForURL(`${origin}/setup`);
           await page.waitForFunction(() => window.testAborts.length === 2);
         } else {
@@ -130,7 +126,7 @@ try {
           assert.equal(await page.locator('[data-frequency-retry]').isEnabled(), true);
           for (const width of [1440, 390]) for (const theme of ['light', 'dark']) {
             await page.setViewportSize({ width, height: 900 });
-            await page.getByRole('button', { name: theme === 'light' ? 'ライトモード' : 'ダークモード', exact: true }).click();
+            await setHomeTheme(page, theme);
             for (const selector of ['[data-pulse-status]', '[data-frequency-status]']) {
               await page.locator(selector).scrollIntoViewIfNeeded();
               assert.equal(await page.locator(selector).isVisible(), true);

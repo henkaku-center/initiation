@@ -1,4 +1,5 @@
 // Reference-content integration: deterministic YouTube API, no external services or DB.
+import { setHomeTheme } from './home-theme.mjs';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -54,7 +55,7 @@ try {
   const storageKeys = await page.evaluate(() => Object.keys(localStorage).filter(key => key !== 'henkaku.appearance.v1'));
   for (const width of [1440, 390]) for (const theme of ['light', 'dark']) {
     await page.setViewportSize({ width, height: 900 });
-    await page.getByRole('button', {name: theme === 'light' ? 'ライトモード' : 'ダークモード', exact: true}).click();
+    await setHomeTheme(page, theme);
     await page.evaluate(() => { const hero = document.querySelector('.pd-typography-hero'); scrollTo(0, hero.offsetHeight - innerHeight); });
     await page.waitForFunction(() => Number(document.querySelector('.pd-typography-hero').style.getPropertyValue('--hero-progress')) >= .99);
     assert.equal(await page.locator('.pd-typography-hero-panel').evaluate(el => getComputedStyle(el, '::after').opacity), '1');

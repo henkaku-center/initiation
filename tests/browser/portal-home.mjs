@@ -1,5 +1,6 @@
 // ABOUTME: Check public portal content and footer navigation without a wallet or database.
 // ABOUTME: Allow only local app targets and block external resources during browser checks.
+import { setHomeTheme } from './home-theme.mjs';
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -43,7 +44,7 @@ try {
   for (const width of [360, 768, 1440]) {
     for (const theme of ["light", "dark"]) {
       await page.setViewportSize({ width, height: 1000 });
-      await page.getByRole("button", { name: theme === "light" ? "ライトモード" : "ダークモード", exact: true }).click();
+      await setHomeTheme(page, theme);
       await voices.evaluate((element) => window.scrollTo(0, window.scrollY + element.getBoundingClientRect().top));
       assert.equal(await voices.locator("[data-podcast-scene]").count(), 4);
       assert.equal(await voices.locator("[data-podcast-toggle]").count(), 0);

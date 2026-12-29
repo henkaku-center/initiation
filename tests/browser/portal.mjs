@@ -1,5 +1,6 @@
 // ABOUTME: Exercise the normal build with ephemeral wallet signatures and a disposable local DB.
 // ABOUTME: Refuse remote targets and keep test keys in memory; no wallet extension is contacted.
+import { setHomeTheme } from './home-theme.mjs';
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -107,7 +108,8 @@ async function waitSession(address) {
 }
 async function screenshot(name, width = 1440, theme = "light") {
   await page.setViewportSize({ width, height: 1000 });
-  await page.getByRole("button", { name: theme === "light" ? "ライトモード" : "ダークモード", exact: true }).click();
+  if (new URL(page.url()).pathname === "/") await setHomeTheme(page, theme);
+  else await page.getByRole("button", { name: theme === "light" ? "ライトモード" : "ダークモード", exact: true }).click();
   await page.screenshot({ path: `${output}/${name}.png`, fullPage: true });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${name}: horizontal overflow`);
 }
@@ -274,7 +276,7 @@ await page.getByRole("link", { name: "My passport ↗", exact: true }).click();
   await textPresent("審査待ち");
   console.log("PASS journey/passport: failure recovery, reload/resume, five versioned server entries and re-answer persistence, required Discord name and persistence, application and duplicate prevention");
 
-  await page.getByRole("link", { name: "Community", exact: true }).click();
+  await page.getByRole("link", { name: "Check-in", exact: true }).click();
   let checkinAction;
   page.on("request", (request) => {
     if (request.url() === `${origin}/community` && request.method() === "POST") checkinAction = { url: request.url(), id: request.headers()["next-action"], body: request.postData() };
@@ -342,7 +344,7 @@ await replay(introductionAction, JSON.stringify(["v2-curiosity", { status: "answ
 
   await page.goto(`${origin}/#setup`);
   await page.waitForURL(`${origin}/setup`);
-  await page.getByRole("link", { name: "Community", exact: true }).click();
+  await page.getByRole("link", { name: "Check-in", exact: true }).click();
   await page.waitForURL(`${origin}/community`);
   await page.goBack();
   await page.waitForURL(`${origin}/setup`);

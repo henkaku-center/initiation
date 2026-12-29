@@ -10,7 +10,7 @@ export const portalRoutes = {
 
 export const portalMenu = [
   [portalRoutes.setup, "Setup"],
-  [portalRoutes.community, "Community"],
+  [portalRoutes.community, "Check-in"],
   [portalRoutes.journey, "Initiation"],
   [portalRoutes.passport, "My passport"],
 ] as const;
