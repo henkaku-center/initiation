@@ -1,4 +1,5 @@
 .pd-typography-hero {
+  --hero-label-font: "Helvetica Neue", Helvetica, Arial, sans-serif;
   --hero-progress: 0;
   position: relative;
   height: 280svh;
@@ -22,7 +23,7 @@
   gap: 8px;
   color: rgb(255 255 255 / 82%);
   mix-blend-mode: difference;
-  font: 500 10px/1.5 "Times New Roman", serif;
+  font: 500 10px/1.5 var(--hero-label-font);
   letter-spacing: .3em;
   text-indent: .3em;
   pointer-events: none;
@@ -181,7 +182,7 @@ html[data-theme="light"] .pd-hero-transition {
   align-items: center;
   min-height: 44px;
   gap: 6px;
-  font: 400 clamp(14px, 1.2vw, 16px)/1.2 "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font: 400 clamp(14px, 1.2vw, 16px)/1.2 var(--hero-label-font);
   white-space: nowrap;
 }
 .pd-hero-checkin {

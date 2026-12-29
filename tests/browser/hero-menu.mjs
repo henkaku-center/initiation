@@ -28,6 +28,9 @@ try {
     assert.equal(await page.locator('.pd-hero-menu-icon, .pd-logo-links').count(), 0);
     const checkin = hero.getByRole('link', { name: 'Check-in', exact: true });
     assert.equal(await checkin.count(), 1);
+    const family = item => item.evaluate(node => getComputedStyle(node).fontFamily);
+    assert.equal(await family(shortcut), await family(checkin));
+    assert.equal(await family(hero.locator('.pd-hero-scroll-cue')), await family(checkin));
     const separator = await hero.locator('.pd-hero-menu').evaluate(node => {
       const style = getComputedStyle(node, '::after');
       return [style.width, style.backgroundColor];
